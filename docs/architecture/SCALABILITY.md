@@ -232,7 +232,25 @@ concurrency=32  throughput=111.5/s  avg=291.9ms
 the inventory application — all inside the HTTP request. 90% of a POS checkout is
 work that has no business being on the synchronous path.
 
-**Remediation (not implemented — needs its own cycle).**
+**Status 2026-12-08: step 2 implemented for the checkout workflow** (`feature/lightspeed-parity-wave1`).
+`CheckoutWorkflow` is registered `dispatch: "queued"`: `order.created` now inserts one durable
+`workflow_run` job and returns; a coalescing in-process drain (`createKick`, ≤4 loops, `FOR UPDATE
+SKIP LOCKED`) runs it within milliseconds on a long-running instance, `/api/v1/jobs/tick` drains it
+on serverless. The oversell-guarding stock decrement stays synchronous. Same profiler, same seed
+(5 tenants × 500 products), background worker ON so its CPU cost is included:
+
+| concurrency | before avg | after avg | before throughput | after throughput |
+|---|---|---|---|---|
+| 1 | — | 12.0 ms | — | 81.9/s |
+| 8 | 71.8 ms | **31.6 ms** | 111.4/s | **251.4/s** |
+| 32 | 263.2 ms | **102.0 ms** | 122.6/s | **311.5/s** |
+
+Off-path capacity: one drain loop runs ~93 workflow jobs/s, so a saturating burst queues durably and
+catches up after it (4,139 jobs drained in 44.5 s on one loop). The remaining ~58% of the request at
+c=32 is the synchronous inventory decrement plus the SSE/push/webhook/sync fan-out — steps 1/3 below
+are still open, as is a time-boxed load-profile rerun against the 200 ms budget over HTTP.
+
+**Remediation (original plan; step 2 done for checkout as above).**
 
 1. Keep synchronous only what the customer's next action depends on: the order
    row, its lines, and the inventory decrement that protects against oversell.

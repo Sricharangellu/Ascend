@@ -28,6 +28,8 @@ export const QueueNames = {
   AI_ASSISTANT_ANSWER: "ai_assistant_answer",
   /** Phase 7 item 2: daily demand-snapshot sweep — persists yesterday's completed sales into demand_snapshots. */
   DEMAND_SNAPSHOT: "demand_snapshot",
+  /** SCALABILITY.md §5: a workflow run moved off the triggering request (WorkflowRunner dispatch:"queued"). */
+  WORKFLOW_RUN: "workflow_run",
 } as const;
 // "outbox_relay" (DB-8) retired in ACPA M1.2 — the shared Outbox reconciler
 // owns redelivery; stale relay jobs are purged at bootstrap.

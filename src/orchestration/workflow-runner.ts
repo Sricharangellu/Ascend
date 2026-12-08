@@ -10,6 +10,8 @@ import { CompensationRunner } from "./compensations/compensation-runner.js";
 import { OrchestrationLogger } from "./telemetry/orchestration-logger.js";
 import { EventTypes } from "./events/event-types.js";
 import { withRetry, DefaultRetryPolicy } from "./policies/retry.policy.js";
+import { QueueProducer } from "./queues/queue-producer.js";
+import { QueueNames } from "./queues/queue-names.js";
 
 /**
  * Core orchestration engine.
@@ -36,16 +38,70 @@ export class WorkflowRunner {
     this.compensationRunner = new CompensationRunner(this.stateStore, this.logger, db, events);
   }
 
-  /** Register a workflow definition and subscribe its triggers to the event bus. */
-  register<Ctx extends WorkflowContext>(def: WorkflowDefinition<Ctx>): void {
+  /**
+   * Register a workflow definition and subscribe its triggers to the event bus.
+   *
+   * `dispatch: "queued"` (SCALABILITY.md §5) takes the run OFF the publisher's
+   * request: the trigger handler only inserts a durable `workflow_run` job
+   * (one INSERT) and the run happens on the job consumer — retried with the
+   * queue's attempts, idempotent per correlation id (see execute()). Use it for
+   * workflows nothing in the triggering request depends on, e.g. checkout's
+   * loyalty/accounting/confirmation steps. Until a queue is attached
+   * (attachQueue) a queued workflow still runs inline, so nothing is lost.
+   */
+  register<Ctx extends WorkflowContext>(
+    def: WorkflowDefinition<Ctx>,
+    opts: { dispatch?: "inline" | "queued" } = {},
+  ): void {
     this.definitions.push(def);
+    const queued = opts.dispatch === "queued";
     for (const trigger of def.triggers) {
       this.events.on(trigger, async (event: DomainEvent) => {
+        if (queued && this.queue) {
+          await this.enqueueRun(def.type, event);
+          return;
+        }
         await this.execute(def, event).catch((err) =>
           log.error({ err, workflow: def.type, trigger }, "workflow execution failed"),
         );
       });
     }
+  }
+
+  private queue: { producer: QueueProducer; kick: (() => void) | null } | null = null;
+
+  /**
+   * Route `dispatch: "queued"` workflows through the job queue. `kick`, when
+   * given, is called after each enqueue so a long-running process drains the
+   * queue within milliseconds instead of waiting for the next poll tick; it is
+   * omitted where no in-process worker runs (tests, serverless — there the
+   * `/api/v1/jobs/tick` scheduler drains it).
+   */
+  attachQueue(producer: QueueProducer, kick: (() => void) | null): void {
+    this.queue = { producer, kick };
+  }
+
+  private async enqueueRun(type: string, event: DomainEvent): Promise<void> {
+    const tenantId = ((event.payload as Record<string, unknown>)?.["tenantId"] as string | undefined) ?? "";
+    if (!tenantId || !this.queue) return;
+    await this.queue.producer.enqueue({
+      type: QueueNames.WORKFLOW_RUN,
+      tenantId,
+      payload: { workflowType: type, event },
+      maxAttempts: 5,
+    });
+    this.queue.kick?.();
+  }
+
+  /** Job handler for QueueNames.WORKFLOW_RUN. Throws on failure so the queue retries. */
+  async runQueued(rawPayload: string | Record<string, unknown>): Promise<void> {
+    const payload = (typeof rawPayload === "string" ? JSON.parse(rawPayload) : rawPayload) as {
+      workflowType?: string;
+      event?: DomainEvent;
+    };
+    const def = this.definitions.find((d) => d.type === payload.workflowType);
+    if (!def || !payload.event) throw new Error(`unknown queued workflow '${payload.workflowType}'`);
+    await this.execute(def, payload.event);
   }
 
   private async execute<Ctx extends WorkflowContext>(
