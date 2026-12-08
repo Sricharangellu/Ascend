@@ -4,6 +4,7 @@ import { handler, parseBody, badRequest } from "../../shared/http.js";
 import { PaymentsService } from "./service.js";
 import { isStripeConfigured, getStripe } from "./stripe.js";
 import type { AuthPayload } from "../../gateway/auth.js";
+import { requireRole } from "../../gateway/auth.js";
 import { HttpError } from "../../shared/http.js";
 
 const captureSchema = z.object({
@@ -12,6 +13,7 @@ const captureSchema = z.object({
   cashCents: z.number().int().nonnegative().optional(),
   cardCents: z.number().int().nonnegative().optional(),
   tenderedCents: z.number().int().nonnegative().optional(),
+  tipCents: z.number().int().nonnegative().optional(),
   idempotencyKey: z.string().min(1).optional(),
   stripePaymentIntentId: z.string().min(1).optional(),
   // Required for store_credit payments.
@@ -45,8 +47,9 @@ export function registerRoutes(router: Router, service: PaymentsService): void {
   router.post(
     "/terminal/start",
     handler(async (req: Request, res: Response) => {
-      const { orderId } = parseBody(z.object({ orderId: z.string().min(1) }), req.body);
-      const result = await service.createTerminalIntent(orderId, tenantId(res));
+      const { orderId, tipCents } = parseBody(
+        z.object({ orderId: z.string().min(1), tipCents: z.number().int().nonnegative().optional() }), req.body);
+      const result = await service.createTerminalIntent(orderId, tenantId(res), tipCents ?? 0);
       res.status(201).json(result);
     }),
   );
@@ -82,6 +85,23 @@ export function registerRoutes(router: Router, service: PaymentsService): void {
       const body = parseBody(captureSchema, req.body);
       const payment = await service.capture(body, tenantId(res), userId(res));
       res.status(201).json(payment);
+    }),
+  );
+
+  // GET /api/v1/payments/tips?from=<ms>&to=<ms> — tips by staff and tender
+  // (manager+). Default window: the last 24 hours.
+  router.get(
+    "/tips",
+    requireRole("manager"),
+    handler(async (req: Request, res: Response) => {
+      const q = parseBody(z.object({
+        from: z.coerce.number().int().nonnegative().optional(),
+        to: z.coerce.number().int().nonnegative().optional(),
+      }), req.query);
+      const to = q.to ?? Date.now();
+      const from = q.from ?? to - 24 * 60 * 60 * 1000;
+      if (from > to) throw badRequest("from must be before to");
+      res.json(await service.tipsReport(tenantId(res), from, to));
     }),
   );
 

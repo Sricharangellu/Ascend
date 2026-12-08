@@ -25,6 +25,8 @@ type Phase = "starting" | "waiting" | "processing" | "approved" | "error";
 interface CardReaderScreenProps {
   orderId: string;
   amountCents: number;
+  /** Gratuity to add to the reader charge (the backend adds it to the order owed). */
+  tipCents?: number;
   onComplete: (stripePaymentIntentId: string) => void;
   onCancel: () => void;
 }
@@ -40,6 +42,7 @@ const FAILED_STATUSES = new Set(["canceled", "requires_payment_method"]);
 export function CardReaderScreen({
   orderId,
   amountCents: _amountCents,
+  tipCents = 0,
   onComplete,
   onCancel,
 }: CardReaderScreenProps) {
@@ -111,6 +114,7 @@ export function CardReaderScreen({
       try {
         const res = await apiPost<TerminalStartResponse>("/api/v1/payments/terminal/start", {
           orderId,
+          ...(tipCents > 0 ? { tipCents } : {}),
         });
         if (cancelledRef.current) return;
         intentIdRef.current = res.intentId;
@@ -133,7 +137,7 @@ export function CardReaderScreen({
       cancelledRef.current = true;
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     };
-  }, [orderId, poll]);
+  }, [orderId, poll, tipCents]);
 
   const handleCancel = useCallback(() => {
     if (phase === "approved") return;

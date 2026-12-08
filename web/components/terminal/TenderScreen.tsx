@@ -19,6 +19,7 @@ import { Button } from "@/components/Button";
 import { Input } from "@/components/Input";
 import { CardReaderScreen } from "./CardReaderScreen";
 import { CashNumpadModal } from "./CashNumpadModal";
+import { TipSelector } from "./TipSelector";
 import { enqueueCheckout, requestSync } from "@/lib/offlineOutbox";
 import { getAccessToken } from "@/lib/auth";
 import { normalizeTerminalPayment } from "@/lib/normalizeTerminalProduct";
@@ -46,6 +47,7 @@ export function TenderScreen({
   const [giftCard, setGiftCard] = useState<GiftCard | null>(null);
   const [giftLookupLoading, setGiftLookupLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [tipCents, setTipCents] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [showCardReader, setShowCardReader] = useState(false);
   const [showCashNumpad, setShowCashNumpad] = useState(false);
@@ -66,7 +68,11 @@ export function TenderScreen({
     return () => document.removeEventListener("keydown", handler);
   }, [onCancel, submitting]);
 
-  const totalCents = order.totalCents;
+  // Tips apply to cash, card and split only (not gift card / store credit,
+  // which the server also rejects). Everything is tendered against order + tip.
+  const tipApplies = tab === "cash" || tab === "card" || tab === "split";
+  const tipDue = tipApplies ? tipCents : 0;
+  const totalCents = order.totalCents + tipDue;
 
   // ── Cash change calculation ───────────────────────────────────────────────
   const cashCents = parseToCents(cashInput);
@@ -102,6 +108,7 @@ export function TenderScreen({
           // Required for store_credit — backend verifies balance and deducts atomically.
           customerId: method === "store_credit" ? (order.customerId ?? undefined) : undefined,
           giftCardCode: method === "gift_card" ? giftCode : undefined,
+          tipCents: tipDue > 0 ? tipDue : undefined,
         };
 
         // If offline, write to the IndexedDB outbox and request background sync.
@@ -118,7 +125,8 @@ export function TenderScreen({
             amountCents: order.totalCents,
             cashCents: cashAmount,
             cardCents: 0,
-            changeCents: cashAmount - order.totalCents,
+            changeCents: cashAmount - order.totalCents - tipDue,
+            tipCents: tipDue,
             status: "queued_offline",
             createdAt: Date.now(),
           } as unknown as Payment);
@@ -139,7 +147,7 @@ export function TenderScreen({
         setSubmitting(false);
       }
     },
-    [order.id, order.totalCents, order.customerId, onSuccess],
+    [order.id, order.totalCents, order.customerId, onSuccess, tipDue],
   );
 
   const lookupGiftCard = useCallback(async () => {
@@ -245,6 +253,7 @@ export function TenderScreen({
             <p className="text-sm text-gray-500">
               Total due:{" "}
               <span className="font-semibold text-gray-900">{formatMoney(totalCents)}</span>
+              {tipDue > 0 && <span className="ml-1 text-xs">(incl. {formatMoney(tipDue)} tip)</span>}
             </p>
           </div>
           <button
@@ -294,6 +303,11 @@ export function TenderScreen({
 
         {/* Tab content */}
         <div className="flex-1 overflow-y-auto px-6 py-5">
+          {tipApplies && (
+            <div className="mb-5">
+              <TipSelector orderCents={order.totalCents} tipCents={tipCents} onChange={setTipCents} disabled={submitting} />
+            </div>
+          )}
           {tab === "cash" && (
             <div id="tender-panel-cash" role="tabpanel" aria-labelledby="tender-tab-cash">
               {/* Numpad trigger button — opens CashNumpadModal for touch-friendly entry */}
@@ -397,6 +411,7 @@ export function TenderScreen({
           <CardReaderScreen
             orderId={order.id}
             amountCents={totalCents}
+            tipCents={tipDue}
             onComplete={handleCardReaderComplete}
             onCancel={handleCardReaderCancel}
           />

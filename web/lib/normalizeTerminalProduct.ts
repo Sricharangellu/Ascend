@@ -94,6 +94,7 @@ export function normalizeTerminalPayment(raw: unknown): Payment {
     cashCents: Number(pickField(r.cashCents, r.cash_cents) ?? 0),
     cardCents: Number(pickField(r.cardCents, r.card_cents) ?? 0),
     changeCents: Number(pickField(r.changeCents, r.change_cents) ?? 0),
+    tipCents: Number(pickField(r.tipCents, r.tip_cents) ?? 0),
     cardLast4: pickField<string>(r.cardLast4, r.card_last4),
     authCode: pickField<string>(r.authCode, r.auth_code),
     status: (pickField<string>(r.status) ?? "captured") as Payment["status"],

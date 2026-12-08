@@ -494,3 +494,77 @@ test("gift_card tender requires giftCardCode", async () => {
   const res = await capture(app, { orderId: "ord_gc_nocode", method: "gift_card" });
   assert.equal(res.status, 400);
 });
+
+// ── Tips (Lightspeed parity) + ledger posting with change ──────────────────
+async function journalFor(app: App, paymentId: string) {
+  const rows = await app.db.query<{ account_code: string; debit_cents: string; credit_cents: string }>(
+    "SELECT account_code, debit_cents::text, credit_cents::text FROM journal_entries WHERE doc_type = 'pos_payment' AND doc_id = @id ORDER BY account_code",
+    { id: paymentId });
+  return Object.fromEntries(rows.map((r) => [r.account_code, Number(r.debit_cents) - Number(r.credit_cents)]));
+}
+
+test("cash sale with change posts the full sale, not sale − change (regression)", async () => {
+  const app = await buildApp({ schema: __schema() });
+  await seedOrder(app, { id: "ord_change", totalCents: 9000 });
+  const r = await capture(app, { orderId: "ord_change", method: "cash", cashCents: 10000 });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.change_cents, 1000);
+  // A $90 sale paid with $100: cash +9000, revenue 9000. It used to post 8000.
+  assert.deepEqual(await journalFor(app, r.body.id), { "1000": 9000, "4000": -9000 });
+});
+
+test("cash tip: customer pays order + tip, change is from the total, tip goes to Tips Payable", async () => {
+  const app = await buildApp({ schema: __schema() });
+  await seedOrder(app, { id: "ord_tip_cash", totalCents: 4000 });
+  const short = await capture(app, { orderId: "ord_tip_cash", method: "cash", cashCents: 4500, tipCents: 600 });
+  assert.equal(short.status, 400, "tender must cover order + tip");
+
+  const r = await capture(app, { orderId: "ord_tip_cash", method: "cash", cashCents: 5000, tipCents: 600 });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.amount_cents, 4000, "order amount (revenue) excludes the tip");
+  assert.equal(r.body.tip_cents, 600);
+  assert.equal(r.body.change_cents, 400, "5000 − (4000 + 600)");
+  assert.equal(r.body.collected_by, "usr_demo_owner");
+  assert.deepEqual(await journalFor(app, r.body.id), { "1000": 4600, "2300": -600, "4000": -4000 });
+});
+
+test("split tip: card may cover order + tip; tip limits and unsupported tenders are rejected", async () => {
+  const app = await buildApp({ schema: __schema() });
+  await seedOrder(app, { id: "ord_tip_split", totalCents: 3000 });
+  const tooBig = await capture(app, { orderId: "ord_tip_split", method: "split", cashCents: 7000, cardCents: 0, tipCents: 3001 });
+  assert.equal(tooBig.status, 400);
+  assert.equal(tooBig.body.error.code, "tip_too_large");
+
+  const r = await capture(app, { orderId: "ord_tip_split", method: "split", cashCents: 1000, cardCents: 2500, tipCents: 500 });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.change_cents, 0);
+  assert.equal(r.body.tip_cents, 500);
+
+  await seedOrder(app, { id: "ord_tip_gc", totalCents: 1000 });
+  const gc = await capture(app, { orderId: "ord_tip_gc", method: "gift_card", giftCardCode: "GC-X", tipCents: 100 });
+  assert.equal(gc.status, 400);
+  assert.equal(gc.body.error.code, "tip_not_supported");
+});
+
+test("tips report: totals by tender and by staff, manager-only, window-bounded", async () => {
+  const app = await buildApp({ schema: __schema() });
+  await seedOrder(app, { id: "ord_tr_1", totalCents: 2000 });
+  await seedOrder(app, { id: "ord_tr_2", totalCents: 2000 });
+  await seedOrder(app, { id: "ord_tr_3", totalCents: 2000 });
+  await capture(app, { orderId: "ord_tr_1", method: "cash", cashCents: 2300, tipCents: 300 }, "cashier");
+  await capture(app, { orderId: "ord_tr_2", method: "split", cashCents: 2000, cardCents: 500, tipCents: 500 }, "cashier");
+  await capture(app, { orderId: "ord_tr_3", method: "cash", cashCents: 2000 }, "manager"); // no tip
+
+  const denied = await request(app, "GET", "/api/payments/tips", undefined, "cashier");
+  assert.equal(denied.status, 403);
+
+  const rep = await request(app, "GET", "/api/payments/tips", undefined, "manager");
+  assert.equal(rep.status, 200, JSON.stringify(rep.body));
+  assert.equal(rep.body.totalTipsCents, 800);
+  assert.equal(rep.body.paymentCount, 2, "untipped payments excluded");
+  assert.deepEqual(rep.body.byStaff, [{ userId: "usr_demo_cashier", tipsCents: 800, count: 2 }]);
+  assert.deepEqual(rep.body.byMethod.map((m: { method: string }) => m.method).sort(), ["cash", "split"]);
+
+  const past = await request(app, "GET", `/api/payments/tips?from=0&to=${Date.now() - 3_600_000}`, undefined, "manager");
+  assert.equal(past.body.totalTipsCents, 0, "outside the window");
+});

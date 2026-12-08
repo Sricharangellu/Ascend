@@ -72,7 +72,7 @@ CREATE INDEX IF NOT EXISTS deposit_items_batch_idx ON batch_deposit_items (tenan
  *   purchase_order.received → Dr 1200 Inventory   / Cr 2050 GRNI      (goods value)
  *   bill.created            → Dr 2050 GRNI        / Cr 2000 AP        (bill total)
  *   bill.paid               → Dr 2000 AP          / Cr 1010 Bank      (amount paid)
- *   payment.captured (POS)  → Dr 1000 Cash        / Cr 4000 Revenue   (net of change)
+ *   payment.captured (POS)  → Dr 1000 Cash        / Cr 4000 Revenue + Cr 2300 Tips Payable
  *
  * Handlers never throw: a ledger failure must not block the operational flow —
  * it is logged and can be re-posted manually. Known v1 simplification: POS
@@ -151,15 +151,21 @@ export const accountingModule: PosModule = {
       ], `Payment on bill ${p.billId}`);
     });
 
-    // POS payment captured → cash up, revenue recognized (net of change given).
+    // POS payment captured → cash up, revenue recognized, tips held as a liability.
+    // amountCents is the order amount owed — change given is already outside it
+    // (cash tendered − change = owed + tip), so change is NOT subtracted again.
+    // Subtracting it under-posted cash and revenue on every sale that gave change.
     onBoth("payment.captured", async (event) => {
-      const p = event.payload as { tenantId: string; id: string; orderId: string; amountCents: number; changeCents?: number };
-      const net = p.amountCents - (p.changeCents ?? 0);
-      if (net <= 0) return;
-      await post("pos_payment", p.id, p.tenantId, [
-        { accountCode: "1000", debitCents: net },
-        { accountCode: "4000", creditCents: net },
-      ], `POS payment for order ${p.orderId}`);
+      const p = event.payload as { tenantId: string; id: string; orderId: string; amountCents: number; tipCents?: number };
+      const revenue = p.amountCents;
+      const tip = p.tipCents ?? 0;
+      if (revenue + tip <= 0) return;
+      const legs: Array<{ accountCode: string; debitCents?: number; creditCents?: number }> = [
+        { accountCode: "1000", debitCents: revenue + tip },
+      ];
+      if (revenue > 0) legs.push({ accountCode: "4000", creditCents: revenue });
+      if (tip > 0) legs.push({ accountCode: "2300", creditCents: tip }); // owed to staff, not income
+      await post("pos_payment", p.id, p.tenantId, legs, `POS payment for order ${p.orderId}`);
     });
 
     // POS order refunded → reverse the recognized sale: revenue down, cash out.

@@ -84,6 +84,7 @@ const DEFAULT_COA: Array<{ code: string; name: string; type: AccountType }> = [
   { code: "2050", name: "Goods Received Not Invoiced", type: "liability" },
   { code: "2100", name: "Sales Tax Payable", type: "liability" },
   { code: "2200", name: "Credit Card", type: "liability" },
+  { code: "2300", name: "Tips Payable", type: "liability" },
   { code: "4000", name: "Sales Revenue", type: "income" },
   { code: "4100", name: "Shipping Income", type: "income" },
   { code: "4200", name: "Discount Given", type: "income" },

@@ -36,7 +36,14 @@ $$;
 
 export const paymentsModule: PosModule = {
   name: "payments",
-  migrations: [dropLegacyNoTenant("payments"), MIGRATION, ADD_PAYMENT_FK],
+  migrations: [
+    dropLegacyNoTenant("payments"), MIGRATION, ADD_PAYMENT_FK,
+    // Tips (Lightspeed parity): gratuity is tracked apart from the order amount,
+    // with who collected it for the tips report.
+    `ALTER TABLE payments ADD COLUMN IF NOT EXISTS tip_cents BIGINT NOT NULL DEFAULT 0;
+     ALTER TABLE payments ADD COLUMN IF NOT EXISTS collected_by TEXT;
+     CREATE INDEX IF NOT EXISTS payments_tenant_tips_idx ON payments (tenant_id, created_at) WHERE tip_cents > 0;`,
+  ],
   register(ctx: ModuleContext): void {
     const service = new PaymentsService(ctx.db, ctx.events);
     registerRoutes(ctx.router, service);

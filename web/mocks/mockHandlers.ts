@@ -4814,20 +4814,23 @@ mockHandlers.push(
       // Payments
       http.post(`${V1}/payments`, async ({ request }) => {
         await lat();
-        const b = (await request.json()) as { orderId: string; method: string; cashCents?: number; cardCents?: number; cardLast4?: string; amountCents?: number };
+        const b = (await request.json()) as { orderId: string; method: string; cashCents?: number; cardCents?: number; cardLast4?: string; amountCents?: number; tipCents?: number };
         const order = termOrders.get(b.orderId);
         const total = order?.totalCents ?? b.amountCents ?? 0;
-        const cashCents = b.cashCents ?? (b.method === "cash" ? total : 0);
-        const cardCents = b.cardCents ?? (b.method === "card" ? total : 0);
-        const change = Math.max(0, cashCents - total);
+        const tip = b.tipCents ?? 0; // real API: tip on top of the order, excluded from amountCents
+        const due = total + tip;
+        const cashCents = b.cashCents ?? (b.method === "cash" ? due : 0);
+        const cardCents = b.cardCents ?? (b.method === "card" ? due : 0);
+        const change = Math.max(0, cashCents + cardCents - due);
         const payment = {
           id: `pay_${++paymentSeq}`,
           orderId: b.orderId,
           method: b.method,
           amountCents: total,
-          cashCents: Math.min(cashCents, total + change),
+          cashCents,
           cardCents,
           changeCents: change,
+          tipCents: tip,
           cardLast4: b.cardLast4,
           authCode: b.method !== "cash" ? `AUTH${Math.floor(Math.random() * 999999).toString().padStart(6, "0")}` : undefined,
           status: "captured",
