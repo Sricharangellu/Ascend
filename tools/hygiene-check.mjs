@@ -95,7 +95,10 @@ for (const f of files) {
   // 7. Stale references — broken relative Markdown links. Skips external URLs,
   //    anchors, and mailto/tel; strips #fragments and ?queries before resolving
   //    the target from the file's own directory.
-  if (f.endsWith(".md")) {
+  //    Vendored ECC toolkit under .claude/ (installed from affaan-m/ECC, pruned to
+  //    this stack) is exempt from the link check only: its docs cross-reference ECC
+  //    files we deliberately did not install. Secret scanning above still applies.
+  if (f.endsWith(".md") && !f.startsWith(".claude/")) {
     const linkRe = /\[[^\]]*\]\(([^)]+)\)/g;
     let m;
     while ((m = linkRe.exec(content))) {

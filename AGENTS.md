@@ -25,6 +25,7 @@ new instruction/status/pipeline/design files; update the mapped file instead.
 |---|---|
 | Agent instructions & skills | `AGENTS.md` (this file) |
 | Orchestration: workflows, plans, agents, skills | `docs/architecture/ORCHESTRATION.md` |
+| Vendored ECC toolkit (Claude Code skills/agents/commands, project-scoped; subordinate to this file) | `.claude/README.md` |
 | Design principles | `docs/architecture/DESIGN_PRINCIPLES.md` |
 | Architecture | `docs/architecture/ARCHITECTURE.md` (+ ADRs under `docs/architecture/ADR/`) |
 | Gaps (what's actually still missing, code-verified) | `docs/architecture/GAPS.md` |
