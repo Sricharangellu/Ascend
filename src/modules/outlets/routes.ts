@@ -1,3 +1,4 @@
+import { denominationsFor } from "./denominations.js";
 import type { Router, Response } from "express";
 import { z } from "zod";
 import { handler, parseBody } from "../../shared/http.js";
@@ -18,8 +19,15 @@ const registerSchema = z.object({ name: z.string().min(1) });
 const statusSchema = z.object({ status: z.enum(["open", "closed"]) });
 const openSessionSchema = z.object({ openingFloatCents: z.number().int().nonnegative().optional() });
 const closeSessionSchema = z.object({
-  countedCashCents: z.number().int().nonnegative(),
+  countedCashCents: z.number().int().nonnegative().max(1_000_000_000_00).optional(), // ≤ $1bn: typo guard + BIGINT-safe
+  // Count by denomination (Lightspeed parity); the server tallies the total.
+  denominations: z.array(z.object({
+    valueCents: z.number().int().positive(),
+    count: z.number().int().nonnegative(),
+  })).max(40).optional(),
   closingFloatCents: z.number().int().nonnegative().optional(),
+}).refine((b) => b.countedCashCents !== undefined || b.denominations !== undefined, {
+  message: "send countedCashCents or a denominations breakdown",
 });
 
 export function registerRoutes(router: Router, service: OutletsService): void {
@@ -78,7 +86,21 @@ export function registerRoutes(router: Router, service: OutletsService): void {
     "/registers/:registerId/close",
     handler(async (req, res) => {
       const body = parseBody(closeSessionSchema, req.body);
-      res.json(await service.closeSession(String(req.params.registerId), body.countedCashCents, body.closingFloatCents ?? 0, tenantId(res), userId(res)));
+      res.json(await service.closeSession(
+        String(req.params.registerId),
+        { countedCashCents: body.countedCashCents, denominations: body.denominations },
+        body.closingFloatCents ?? 0, tenantId(res), userId(res),
+      ));
+    }),
+  );
+
+  // GET /api/v1/outlets/denominations?currency=CAD — the note/coin set the
+  // close-register count grid renders (defaults to the tenant's base currency).
+  router.get(
+    "/denominations",
+    handler(async (req, res) => {
+      const requested = typeof req.query.currency === "string" ? req.query.currency : await service.baseCurrency(tenantId(res));
+      res.json(denominationsFor(requested));
     }),
   );
 

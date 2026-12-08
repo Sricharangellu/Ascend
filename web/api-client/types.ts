@@ -220,6 +220,8 @@ export interface Payment {
   cardCents: number;
   /** integer cents */
   changeCents: number;
+  /** integer cents of gratuity (excluded from amountCents) */
+  tipCents?: number;
   cardLast4?: string;
   authCode?: string;
   status: PaymentStatus;
@@ -270,6 +272,8 @@ export interface CapturePaymentRequest {
   cashCents?: number;
   /** integer cents charged to card */
   cardCents?: number;
+  /** Optional gratuity on top of the order (cash/card/split). Not revenue. */
+  tipCents?: number;
   /**
    * Stripe PaymentIntent ID — required for card / split when Stripe is
    * configured. The intent must already be in "succeeded" state (processed

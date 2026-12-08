@@ -91,7 +91,11 @@ CREATE INDEX IF NOT EXISTS cash_movements_shift_idx ON cash_drawer_movements (te
  *  "Main Store / Register 1" for the demo tenant so the store selector has data. */
 export const outletsModule: PosModule = {
   name: "outlets",
-  migrations: [CREATE_OUTLETS_TABLE, CREATE_REGISTERS_TABLE, CREATE_OUTLET_INDEXES, CREATE_REGISTER_SESSIONS, CREATE_SHIFTS],
+  migrations: [
+    CREATE_OUTLETS_TABLE, CREATE_REGISTERS_TABLE, CREATE_OUTLET_INDEXES, CREATE_REGISTER_SESSIONS, CREATE_SHIFTS,
+    // Cash count by denomination at close (Lightspeed parity): [{valueCents,count}], largest first.
+    "ALTER TABLE register_sessions ADD COLUMN IF NOT EXISTS counted_denominations JSONB;",
+  ],
   async register({ db, router }) {
     const service = new OutletsService(db);
     await service.seedDefault("tnt_demo");

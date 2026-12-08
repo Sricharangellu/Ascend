@@ -110,7 +110,7 @@ export const stripeGatewayAdapter: PaymentGatewayAdapter = {
 
   isConfigured: isStripeConfigured,
 
-  async createTerminalIntent(amountCents, readerId) {
+  async createTerminalIntent(amountCents, readerId, metadata) {
     const stripe = getStripe();
     const intent = await withStripeBreaker(() =>
       stripe.paymentIntents.create({
@@ -118,6 +118,7 @@ export const stripeGatewayAdapter: PaymentGatewayAdapter = {
         currency: "usd",
         payment_method_types: ["card_present"],
         capture_method: "automatic",
+        metadata,
       }),
     );
     await withStripeBreaker(() =>
@@ -132,7 +133,11 @@ export const stripeGatewayAdapter: PaymentGatewayAdapter = {
       stripe.paymentIntents.retrieve(intentId, { expand: ["latest_charge"] }),
     );
     const { last4, authCode } = resolveChargeDetails(intent);
-    return { status: intent.status, last4, authCode };
+    return {
+      status: intent.status, last4, authCode,
+      amountReceivedCents: typeof intent.amount_received === "number" ? intent.amount_received : null,
+      metadata: (intent.metadata ?? {}) as Record<string, string>,
+    };
   },
 
   async cancelIntent(intentId) {

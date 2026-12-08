@@ -107,7 +107,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS loyalty_tier_rules_tenant_level_idx ON loyalty
 /**
  * Customers + loyalty. Tenant-scoped. Reacts to `payment.captured`: looks up the
  * paid order's customer and awards loyalty points ($1 net spent = 1 point).
- * Net spent = amountCents − changeCents (i.e. the order total, change excluded).
+ * Net spent = amountCents — already the order amount owed (change given is
+ * outside it, tips are not part of it). Subtracting changeCents again, as this
+ * used to, under-awarded points on every cash sale that gave change.
  */
 const CREATE_CUSTOMER_ADDRESSES = `
 CREATE TABLE IF NOT EXISTS customer_addresses (
@@ -199,7 +201,13 @@ CREATE INDEX IF NOT EXISTS cpp_product_idx  ON customer_product_prices (tenant_i
 
 export const customersModule: PosModule = {
   name: "customers",
-  migrations: [CREATE_CUSTOMERS_TABLE, CREATE_CUSTOMERS_INDEXES, ADD_PROFILE_COLUMNS, ADD_CUSTOMER_TYPE_FIELDS, ADD_CUSTOMER_XLSX_FIELDS, CREATE_LOYALTY_TIER_RULES, CREATE_CUSTOMER_ADDRESSES, CREATE_CUSTOMER_CONTACTS, CREATE_CUSTOMER_GROUPS, CREATE_CUSTOMER_NOTES, CREATE_CUSTOMER_PRODUCT_PRICES],
+  migrations: [CREATE_CUSTOMERS_TABLE, CREATE_CUSTOMERS_INDEXES, ADD_PROFILE_COLUMNS, ADD_CUSTOMER_TYPE_FIELDS, ADD_CUSTOMER_XLSX_FIELDS, CREATE_LOYALTY_TIER_RULES, CREATE_CUSTOMER_ADDRESSES, CREATE_CUSTOMER_CONTACTS, CREATE_CUSTOMER_GROUPS, CREATE_CUSTOMER_NOTES, CREATE_CUSTOMER_PRODUCT_PRICES,
+    // Marketing consent (Lightspeed parity): explicit, per channel, off by default.
+    // Nothing is sent to a marketing tool for a customer unless the matching flag is true.
+    `ALTER TABLE customers ADD COLUMN IF NOT EXISTS email_marketing_consent BOOLEAN NOT NULL DEFAULT false;
+     ALTER TABLE customers ADD COLUMN IF NOT EXISTS sms_marketing_consent BOOLEAN NOT NULL DEFAULT false;
+     ALTER TABLE customers ADD COLUMN IF NOT EXISTS marketing_consent_updated_at BIGINT;`,
+  ],
   async register({ db, events, router, outbox }) {
     const service = new CustomersService(db, events);
 
@@ -218,7 +226,7 @@ export const customersModule: PosModule = {
       if (!tenantId || !orderId) return;
       const customerId = await service.customerForOrder(orderId, tenantId);
       if (!customerId) return; // walk-in / no loyalty account
-      const netSpent = (p.amountCents ?? 0) - (p.changeCents ?? 0);
+      const netSpent = p.amountCents ?? 0;
       const points = Math.floor(netSpent / 100);
       if (points <= 0) return;
       if (!(await claimEventOnce(db, "customers.loyalty", event as DomainEvent))) return; // already awarded

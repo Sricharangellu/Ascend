@@ -18,6 +18,7 @@ const log = moduleLogger("outbox-retention");
  */
 export const OUTBOX_RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000; // daily
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const JOB_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // completed high-volume jobs: 7 days
 
 export async function outboxRetentionJob(_job: JobRow, db: DB): Promise<void> {
   const cutoff = Date.now() - RETENTION_MS;
@@ -29,7 +30,14 @@ export async function outboxRetentionJob(_job: JobRow, db: DB): Promise<void> {
     "DELETE FROM event_consumptions WHERE consumed_at < @cutoff RETURNING event_id",
     { cutoff },
   );
-  if (outbox.length > 0 || claims.length > 0) {
-    log.info({ outboxRows: outbox.length, claimRows: claims.length }, "outbox retention sweep");
+  // One completed job row per sale (workflow_run) or per marketing push piles
+  // up fast; keep a week for debugging, then drop. Failed rows are kept.
+  const jobs = await db.query<{ id: string }>(
+    `DELETE FROM job_queue WHERE status = 'completed' AND type IN ('workflow_run', 'marketing_push')
+       AND completed_at < @jobCutoff RETURNING id`,
+    { jobCutoff: Date.now() - JOB_RETENTION_MS },
+  );
+  if (outbox.length > 0 || claims.length > 0 || jobs.length > 0) {
+    log.info({ outboxRows: outbox.length, claimRows: claims.length, jobRows: jobs.length }, "outbox retention sweep");
   }
 }

@@ -15,7 +15,11 @@ const log = moduleLogger("payments");
 // interface (see gateway.ts) — never to the Stripe SDK directly. Swapping or
 // adding a payment gateway means changing this one line, not this file's
 // checkout logic.
-const gateway: PaymentGatewayAdapter = stripeGatewayAdapter;
+let gateway: PaymentGatewayAdapter = stripeGatewayAdapter;
+/** Test seam: substitute the gateway (never called by production code). */
+export function setPaymentGatewayForTests(g: PaymentGatewayAdapter | null): void {
+  gateway = g ?? stripeGatewayAdapter;
+}
 
 export type PaymentMethod = "cash" | "card" | "split" | "store_credit" | "gift_card";
 export type PaymentStatus = "captured" | "declined" | "queued_offline";
@@ -29,6 +33,12 @@ export interface PaymentRecord {
   cash_cents: Cents;
   card_cents: Cents;
   change_cents: Cents;
+  /** Gratuity charged on top of the order (not revenue, not taxed — Tips Payable). */
+  tip_cents: Cents;
+  /** Staff member who took the payment (tips report attribution). */
+  collected_by: string | null;
+  /** Gateway intent this payment consumed — unique, so an intent pays once. */
+  stripe_intent_id?: string | null;
   card_last4: string | null;
   auth_code: string | null;
   status: PaymentStatus;
@@ -41,6 +51,8 @@ export interface CapturePaymentInput {
   cashCents?: Cents;
   cardCents?: Cents;
   tenderedCents?: Cents;
+  /** Optional gratuity on top of the order total (cash, card, split only). */
+  tipCents?: Cents;
   /** Idempotency key: a retried capture with the same key returns the cached result without re-charging. */
   idempotencyKey?: string;
   /**
@@ -77,6 +89,7 @@ function simulateCardRead(): { last4: string; authCode: string } {
 async function resolveCardFromStripe(
   stripePaymentIntentId: string | undefined,
   amountCents: Cents,
+  bind: { tenantId: string; orderId: string },
 ): Promise<{ cardCents: Cents; last4: string | null; authCode: string | null }> {
   if (gateway.isConfigured()) {
     if (!stripePaymentIntentId) {
@@ -89,6 +102,17 @@ async function resolveCardFromStripe(
       throw badRequest(
         `Stripe PaymentIntent ${stripePaymentIntentId} has status '${intent.status}' — only 'succeeded' intents can be recorded.`,
       );
+    }
+    // The recorded card amount must be exactly what the card was charged, and
+    // the intent must have been created for THIS order — otherwise a cashier
+    // could record a tip (or a sale) the card never paid, or replay another
+    // order's intent.
+    if (intent.metadata["tenantId"] !== bind.tenantId || intent.metadata["orderId"] !== bind.orderId) {
+      throw new HttpError(409, "intent_mismatch", `PaymentIntent ${stripePaymentIntentId} was not created for this order`);
+    }
+    if (intent.amountReceivedCents !== amountCents) {
+      throw new HttpError(409, "amount_mismatch",
+        `card was charged ${intent.amountReceivedCents ?? 0} but ${amountCents} is being recorded`);
     }
     return { cardCents: amountCents, last4: intent.last4, authCode: intent.authCode };
   }
@@ -111,6 +135,22 @@ async function resolveCardFromStripe(
  * the charge except the idempotency key itself). Reusing a key with a request
  * whose fingerprint differs is a client error, not a safe retry.
  */
+/** A tip over this share of the order is almost certainly a keying error. */
+const MAX_TIP_RATIO = 1;
+
+/** Tips apply to cash/card/split only and are capped at 100% of the order. */
+function validateTip(tip: number, owed: number, method: PaymentMethod): number {
+  if (tip === 0) return 0;
+  if (!Number.isInteger(tip) || tip < 0) throw badRequest("tipCents must be a non-negative whole number of cents");
+  if (method === "store_credit" || method === "gift_card") {
+    throw new HttpError(400, "tip_not_supported", `tips can't be paid with ${method.replace("_", " ")}`);
+  }
+  if (tip > owed * MAX_TIP_RATIO) {
+    throw new HttpError(400, "tip_too_large", `tip ${tip} is more than the order total ${owed}`);
+  }
+  return tip;
+}
+
 function captureFingerprint(input: CapturePaymentInput): string {
   const canonical = JSON.stringify({
     orderId: input.orderId,
@@ -118,6 +158,7 @@ function captureFingerprint(input: CapturePaymentInput): string {
     cashCents: input.cashCents ?? 0,
     cardCents: input.cardCents ?? 0,
     tenderedCents: input.tenderedCents ?? 0,
+    tipCents: input.tipCents ?? 0,
     customerId: input.customerId ?? null,
     giftCardCode: input.giftCardCode?.trim().toUpperCase() ?? null,
   });
@@ -196,6 +237,9 @@ export class PaymentsService {
     }
 
     const owed = await this.loadOrderOwed(input.orderId, tenantId);
+    const tip = validateTip(input.tipCents ?? 0, owed, input.method);
+    // What the customer actually pays: the order plus any tip.
+    const due = Money.add(owed, tip);
 
     let cashCents = 0;
     let cardCents = 0;
@@ -208,19 +252,19 @@ export class PaymentsService {
       case "cash": {
         // Accept cashCents (frontend TenderScreen field) or legacy tenderedCents.
         const tendered = input.cashCents ?? input.tenderedCents ?? 0;
-        if (tendered < owed) {
-          throw badRequest(`insufficient cash: tendered ${tendered} < owed ${owed}`);
+        if (tendered < due) {
+          throw badRequest(`insufficient cash: tendered ${tendered} < owed ${due}`);
         }
         cashCents = tendered;
-        changeCents = Money.sub(tendered, owed);
+        changeCents = Money.sub(tendered, due);
         break;
       }
 
       case "card": {
-        if (owed <= 0) {
-          throw badRequest(`cannot charge card for non-positive amount ${owed}`);
+        if (due <= 0) {
+          throw badRequest(`cannot charge card for non-positive amount ${due}`);
         }
-        const cardResult = await resolveCardFromStripe(input.stripePaymentIntentId, owed);
+        const cardResult = await resolveCardFromStripe(input.stripePaymentIntentId, due, { tenantId, orderId: input.orderId });
         cardCents = cardResult.cardCents;
         cardLast4 = cardResult.last4;
         authCode = cardResult.authCode;
@@ -234,19 +278,19 @@ export class PaymentsService {
           throw badRequest("split amounts must be non-negative");
         }
         const total = Money.add(cash, card);
-        if (total < owed) {
-          throw badRequest(`split tender ${total} is less than owed ${owed}`);
+        if (total < due) {
+          throw badRequest(`split tender ${total} is less than owed ${due}`);
         }
-        if (card > owed) {
+        if (card > due) {
           throw badRequest(
-            `card tender ${card} exceeds owed ${owed}; change is returned as cash only`,
+            `card tender ${card} exceeds owed ${due}; change is returned as cash only`,
           );
         }
-        changeCents = Money.sub(total, owed);
+        changeCents = Money.sub(total, due);
         cashCents = cash;
         cardCents = card;
         if (card > 0) {
-          const cardResult = await resolveCardFromStripe(input.stripePaymentIntentId, card);
+          const cardResult = await resolveCardFromStripe(input.stripePaymentIntentId, card, { tenantId, orderId: input.orderId });
           cardLast4 = cardResult.last4;
           authCode = cardResult.authCode;
         }
@@ -303,6 +347,9 @@ export class PaymentsService {
       cash_cents: cashCents,
       card_cents: cardCents,
       change_cents: changeCents,
+      tip_cents: tip,
+      collected_by: actorId === "system" ? null : actorId,
+      stripe_intent_id: gateway.isConfigured() ? input.stripePaymentIntentId ?? null : null,
       card_last4: cardLast4,
       auth_code: authCode,
       status,
@@ -361,10 +408,10 @@ export class PaymentsService {
       await tdb.query(
         `INSERT INTO payments
            (id, tenant_id, order_id, method, amount_cents, cash_cents, card_cents,
-            change_cents, card_last4, auth_code, status, created_at)
+            change_cents, tip_cents, collected_by, stripe_intent_id, card_last4, auth_code, status, created_at)
          VALUES
            (@id, @tenant_id, @order_id, @method, @amount_cents, @cash_cents, @card_cents,
-            @change_cents, @card_last4, @auth_code, @status, @created_at)`,
+            @change_cents, @tip_cents, @collected_by, @stripe_intent_id, @card_last4, @auth_code, @status, @created_at)`,
         record as unknown as Record<string, unknown>,
       );
 
@@ -396,6 +443,7 @@ export class PaymentsService {
           method: record.method,
           amountCents: record.amount_cents,
           changeCents: record.change_cents,
+          tipCents: record.tip_cents,
         },
         record.id,
       );
@@ -460,7 +508,29 @@ export class PaymentsService {
    *
    * Requires STRIPE_SECRET_KEY and STRIPE_TERMINAL_READER_ID env vars.
    */
-  async createTerminalIntent(orderId: string, tenantId: string): Promise<{
+  /** Tips taken in [from, to], by staff member and by tender. */
+  async tipsReport(tenantId: string, from: number, to: number): Promise<{
+    from: number; to: number; totalTipsCents: number; paymentCount: number;
+    byMethod: Array<{ method: string; tipsCents: number; count: number }>;
+    byStaff: Array<{ userId: string | null; tipsCents: number; count: number }>;
+  }> {
+    const params = { t: tenantId, from, to };
+    const where = "tenant_id = @t AND tip_cents > 0 AND status = 'captured' AND created_at >= @from AND created_at <= @to";
+    const byMethod = await this.db.query<{ method: string; tips: string; n: string }>(
+      `SELECT method, SUM(tip_cents)::text AS tips, COUNT(*)::text AS n FROM payments WHERE ${where} GROUP BY method ORDER BY SUM(tip_cents) DESC`, params);
+    const byStaff = await this.db.query<{ collected_by: string | null; tips: string; n: string }>(
+      `SELECT collected_by, SUM(tip_cents)::text AS tips, COUNT(*)::text AS n FROM payments WHERE ${where} GROUP BY collected_by ORDER BY SUM(tip_cents) DESC LIMIT 200`, params);
+    const methods = byMethod.map((r) => ({ method: r.method, tipsCents: Number(r.tips), count: Number(r.n) }));
+    return {
+      from, to,
+      totalTipsCents: methods.reduce((t, m) => t + m.tipsCents, 0),
+      paymentCount: methods.reduce((t, m) => t + m.count, 0),
+      byMethod: methods,
+      byStaff: byStaff.map((r) => ({ userId: r.collected_by, tipsCents: Number(r.tips), count: Number(r.n) })),
+    };
+  }
+
+  async createTerminalIntent(orderId: string, tenantId: string, tipCents = 0, cardPortionCents?: number): Promise<{
     intentId: string;
     status: string;
     readerId: string;
@@ -483,7 +553,15 @@ export class PaymentsService {
     }
 
     const owed = await this.loadOrderOwed(orderId, tenantId);
-    return gateway.createTerminalIntent(owed, readerId);
+    // The reader charges order + tip (or, for split, just the card portion);
+    // capture() then requires amount_received to equal what it records, and
+    // the bound tenant/order to match.
+    const due = Money.add(owed, validateTip(tipCents, owed, "card"));
+    const amount = cardPortionCents ?? due;
+    if (!Number.isInteger(amount) || amount <= 0 || amount > due) {
+      throw badRequest(`card amount must be between 1 and ${due}`);
+    }
+    return gateway.createTerminalIntent(amount, readerId, { tenantId, orderId });
   }
 
   /**

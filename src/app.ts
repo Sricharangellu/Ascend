@@ -39,6 +39,10 @@ export interface App {
   outbox: Outbox;
   /** Call on graceful shutdown to disconnect the Redis event-bus subscriber. */
   cleanup: () => Promise<void>;
+  /** Run every due job now (queued workflow runs included) and return how many
+   *  ran. Production drains via the in-process worker or /api/v1/jobs/tick;
+   *  tests call this to observe async effects (e.g. loyalty after checkout). */
+  drainJobs: () => Promise<number>;
 }
 
 export interface BuildAppOptions {
@@ -776,5 +780,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<App> {
   // validation errors carry.
   app.use(errorMiddleware);
 
-  return { express: app, db, events, outbox, cleanup: cleanupEventBridge };
+  const drainJobs = async (): Promise<number> => {
+    let total = 0;
+    for (let n = await orchestration.jobConsumer.poll(50); n > 0; n = await orchestration.jobConsumer.poll(50)) total += n;
+    return total;
+  };
+  return { express: app, db, events, outbox, cleanup: cleanupEventBridge, drainJobs };
 }

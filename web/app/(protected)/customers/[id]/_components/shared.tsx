@@ -7,6 +7,10 @@ export interface Customer {
   email: string | null;
   phone: string | null;
   points: number;
+  /** Explicit marketing consent per channel (off by default). */
+  email_marketing_consent?: boolean;
+  sms_marketing_consent?: boolean;
+  marketing_consent_updated_at?: number | null;
   tier?: number;
   company?: string;
   dba?: string;

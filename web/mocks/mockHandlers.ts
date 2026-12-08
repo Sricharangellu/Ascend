@@ -3579,13 +3579,57 @@ mockHandlers.push(
       (s) => s.register_id === regId && s.status === "open"
     );
     if (!session) return HttpResponse.json({ error: { code: "not_found", message: "no open session for this register", requestId: rid() } }, { status: 404 });
-    const b = (await request.json()) as { countedCashCents?: number; closingFloatCents?: number };
-    session.counted_cash_cents = b.countedCashCents ?? 0;
-    session.closing_float_cents = b.closingFloatCents ?? 0;
-    session.variance_cents = (b.countedCashCents ?? 0) - session.opening_float_cents;
-    session.status = "closed";
-    session.closed_at = Date.now();
+    const b = (await request.json()) as {
+      countedCashCents?: number; closingFloatCents?: number;
+      denominations?: Array<{ valueCents: number; count: number }>;
+    };
+    // Mirrors the real contract: a denomination breakdown is tallied server-side
+    // and must agree with any total sent alongside it.
+    const tallied = b.denominations?.reduce((t, d) => t + d.valueCents * d.count, 0);
+    if (tallied !== undefined && b.countedCashCents !== undefined && tallied !== b.countedCashCents) {
+      return HttpResponse.json({ error: { code: "count_mismatch", message: "counted total does not match the denomination breakdown", requestId: rid() } }, { status: 400 });
+    }
+    const counted = tallied ?? b.countedCashCents ?? 0;
+    const expected = session.opening_float_cents + 12000; // same cash-sales figure as expected-cash above
+    Object.assign(session, {
+      counted_cash_cents: counted,
+      closing_float_cents: b.closingFloatCents ?? 0,
+      variance_cents: expected - counted,
+      counted_denominations: b.denominations
+        ? b.denominations.filter((d) => d.count > 0).sort((x, y) => y.valueCents - x.valueCents)
+        : null,
+      status: "closed",
+      closed_at: Date.now(),
+    });
     return HttpResponse.json(session);
+  }),
+  // Accounting connectors (QuickBooks / Xero): demo mode has no OAuth apps, so
+  // both show as not enabled on this server — same as a real server without credentials.
+  http.get(`${V1}/accounting-sync/connections`, async () => {
+    await lat();
+    return HttpResponse.json({
+      items: (["quickbooks", "xero"] as const).map((provider) => ({
+        provider, configured: false, connected: false, status: null, companyName: null, connectedAt: null, lastError: null,
+      })),
+    });
+  }),
+  http.get(`${V1}/marketing/klaviyo`, async () => {
+    await lat();
+    return HttpResponse.json({ provider: "klaviyo", connected: false, status: null, listId: null, listName: null, lastError: null, lastSyncedAt: null, consenting: { email: 0, sms: 0 } });
+  }),
+  http.get(`${V1}/outlets/denominations`, async () => {
+    await lat();
+    return HttpResponse.json({
+      currency: "USD",
+      denominations: [
+        { valueCents: 10000, kind: "note", label: "$100" }, { valueCents: 5000, kind: "note", label: "$50" },
+        { valueCents: 2000, kind: "note", label: "$20" }, { valueCents: 1000, kind: "note", label: "$10" },
+        { valueCents: 500, kind: "note", label: "$5" }, { valueCents: 200, kind: "note", label: "$2" },
+        { valueCents: 100, kind: "note", label: "$1" }, { valueCents: 50, kind: "coin", label: "50¢" },
+        { valueCents: 25, kind: "coin", label: "25¢" }, { valueCents: 10, kind: "coin", label: "10¢" },
+        { valueCents: 5, kind: "coin", label: "5¢" }, { valueCents: 1, kind: "coin", label: "1¢" },
+      ],
+    });
   }),
 
   // ── PO detail (GET /purchasing/orders/:id) — rich with product names + margins ─
@@ -4784,20 +4828,23 @@ mockHandlers.push(
       // Payments
       http.post(`${V1}/payments`, async ({ request }) => {
         await lat();
-        const b = (await request.json()) as { orderId: string; method: string; cashCents?: number; cardCents?: number; cardLast4?: string; amountCents?: number };
+        const b = (await request.json()) as { orderId: string; method: string; cashCents?: number; cardCents?: number; cardLast4?: string; amountCents?: number; tipCents?: number };
         const order = termOrders.get(b.orderId);
         const total = order?.totalCents ?? b.amountCents ?? 0;
-        const cashCents = b.cashCents ?? (b.method === "cash" ? total : 0);
-        const cardCents = b.cardCents ?? (b.method === "card" ? total : 0);
-        const change = Math.max(0, cashCents - total);
+        const tip = b.tipCents ?? 0; // real API: tip on top of the order, excluded from amountCents
+        const due = total + tip;
+        const cashCents = b.cashCents ?? (b.method === "cash" ? due : 0);
+        const cardCents = b.cardCents ?? (b.method === "card" ? due : 0);
+        const change = Math.max(0, cashCents + cardCents - due);
         const payment = {
           id: `pay_${++paymentSeq}`,
           orderId: b.orderId,
           method: b.method,
           amountCents: total,
-          cashCents: Math.min(cashCents, total + change),
+          cashCents,
           cardCents,
           changeCents: change,
+          tipCents: tip,
           cardLast4: b.cardLast4,
           authCode: b.method !== "cash" ? `AUTH${Math.floor(Math.random() * 999999).toString().padStart(6, "0")}` : undefined,
           status: "captured",
