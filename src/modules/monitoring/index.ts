@@ -8,7 +8,7 @@ const ErrorReportBody = z.object({
   source: z.string().max(500).optional(),
   stack: z.string().max(5000).optional(),
   level: z.enum(["error", "warning"]).default("error"),
-  context: z.record(z.unknown()).optional(),
+  context: z.record(z.string(), z.unknown()).optional(),
   timestamp: z.string().optional(),
   userAgent: z.string().max(500).optional(),
   url: z.string().max(500).optional(),

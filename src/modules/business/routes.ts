@@ -31,7 +31,7 @@ const capabilitySchema = z.object({
   moduleKey: z.string().min(1).max(80),
   featureKey: z.string().min(1).max(80),
   enabled: z.boolean(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 
 const switchSchema = z.object({
