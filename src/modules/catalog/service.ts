@@ -612,8 +612,8 @@ export class CatalogService {
 
     if (options.publishEvent !== false) {
       await this.publishProductCreated(product);
+      await this.publishCostSet(product);
     }
-    await this.publishCostSet(product);
 
     await writeAudit(this.db, {
       tenantId, actorId: options.actorId ?? "system", action: "product.created",
@@ -1200,8 +1200,8 @@ export class CatalogService {
 
     if (options.publishEvent !== false) {
       await this.publishProductUpdated(next, changed);
+      if (changed.raw_cost_price_cents !== undefined) await this.publishCostSet(next);
     }
-    if (changed.raw_cost_price_cents !== undefined) await this.publishCostSet(next);
 
     // Audit trail (product-detail Audit Log tab): one row per update() call
     // carrying only the fields that actually changed, before AND after —
@@ -1237,8 +1237,9 @@ export class CatalogService {
    * The cost price a retailer types on a product is the cost COGS, margin and
    * retail-proof must use. Purchasing owns `product_costs` (ADR-002: writes never
    * cross module boundaries), so catalog announces the cost and purchasing
-   * upserts it. Published regardless of `publishEvent`: this is internal data
-   * sync, not an external notification, and skipping it leaves COGS at zero.
+   * upserts it. Gated by `publishEvent` like every other catalog event: callers
+   * that pass `publishEvent: false` are inside a transaction and must publish
+   * after commit (no such caller sets a cost today — variants don't inherit it).
    */
   private async publishCostSet(product: Product): Promise<void> {
     const costCents = product.raw_cost_price_cents;

@@ -268,7 +268,7 @@ set on the live service — the Render dashboard is Sri-only. Do not upgrade any
 without a dashboard check; writing VERIFIED for something nobody looked at is the precise failure
 this registry exists to prevent.
 
-**Not represented in this repo at all:** there is no `render.yaml` and no IaC of any kind, so every
+**Not represented in this repo at all** (except the staging-only `render.yaml` added 2026-12-08, which covers the testing-tier backend and nothing in prod): there is no prod `render.yaml` and no IaC of any kind, so every
 value above is dashboard-only state. `GAPS.md` keeps that open deliberately — codifying a topology
 before `DEPLOYMENTS.md`'s remaining questions are answered would add another conflicting picture of
 production rather than removing one. Documenting the names is not the same as codifying the
@@ -304,7 +304,7 @@ infrastructure, and this section does not close that gap.
   manager. This is a structural gap, not an oversight — some of this genuinely can't live in a repo
   (real secret values), but the *names and purposes* of anything dashboard-only should still end up
   in this registry once confirmed, which several rows above do not yet.
-- **Configuration not represented in the repository at all**: no `render.yaml`; no record anywhere of
+- **Configuration not represented in the repository at all**: no prod `render.yaml` (a staging-only blueprint exists since 2026-12-08 — see its header for activation); no record anywhere of
   what Render env vars would need to be set even if the platform were confirmed real. If Render is
   confirmed as the real backend (`DEPLOYMENTS.md` P1), its required env vars should be added to this
   table by name, same as every other row.

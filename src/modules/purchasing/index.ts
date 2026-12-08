@@ -542,6 +542,10 @@ export const purchasingModule: PosModule = {
     const service = new PurchasingService(db, events);
     // Catalog cost price → product_costs (the cost COGS/margin/retail-proof read).
     events.on("product.cost_set", async (event) => {
+      // Redis fan-out re-dispatches on every instance; the origin instance
+      // already wrote the row, and a late replay could overwrite a newer PO
+      // landed cost — same guard as push_tokens.
+      if ((event as { _origin?: string })._origin) return;
       const p = event.payload as { tenantId?: string; productId?: string; costCents?: number };
       if (p.tenantId && p.productId && Number.isInteger(p.costCents) && (p.costCents ?? 0) > 0) {
         await service.setCatalogCost(p.tenantId, p.productId, p.costCents as number);
