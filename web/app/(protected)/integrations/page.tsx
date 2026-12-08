@@ -8,6 +8,7 @@ import { Badge } from "@/components/Badge";
 import { TableSkeleton } from "@/components/TableSkeleton";
 import { apiGet, apiPost, ApiResponseError } from "@/api-client/client";
 import { fmtDate } from "@/lib/date";
+import { AccountingConnectors } from "./_components/AccountingConnectors";
 
 interface SyncStatusReport {
   online: boolean;
@@ -156,6 +157,8 @@ export default function IntegrationsPage() {
           <Metric label="Webhooks" value={webhooks.length} helper={`${summary.failedDeliveries} failed deliveries`} tone={summary.failedDeliveries > 0 ? "warning" : "neutral"} />
           <Metric label="Providers" value={providers.length} helper={`${availableProviders.length} available`} tone="neutral" />
         </section>
+
+        <AccountingConnectors />
 
         <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_24rem]">
           <Card className="overflow-hidden p-0">

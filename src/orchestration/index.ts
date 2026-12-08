@@ -137,6 +137,7 @@ import { trialExpiryJob, TRIAL_EXPIRY_INTERVAL_MS } from "./jobs/trial-expiry.jo
 import { inventoryReconciliationJob, INVENTORY_RECONCILIATION_INTERVAL_MS } from "./jobs/inventory-reconciliation.job.js";
 import { aiAssistantAnswerJob } from "./jobs/ai-assistant-answer.job.js";
 import { demandSnapshotJob, DEMAND_SNAPSHOT_INTERVAL_MS } from "./jobs/demand-snapshot.job.js";
+import { AccountingSyncService } from "../modules/accounting_sync/service.js";
 
 export interface OrchestrationBootstrap {
   runner: WorkflowRunner;
@@ -393,6 +394,22 @@ export function bootstrapOrchestration(db: DB, events: EventBus): OrchestrationB
       payload: {},
       runAt: Date.now(),
       maxAttempts: 3,
+    }).catch(() => {});
+  }
+
+  // Nightly QuickBooks / Xero sync: yesterday (store-local) for every
+  // connection. Each day posts at most once (unique run + provider idempotency key).
+  jobConsumer.register(QueueNames.ACCOUNTING_SYNC, async () => {
+    const result = await new AccountingSyncService(db).syncYesterdayForAll();
+    log.info(result, "accounting sync sweep complete");
+    await jobProducer.enqueueOnce({
+      type: QueueNames.ACCOUNTING_SYNC, tenantId: "system", payload: {},
+      runAt: Date.now() + DAY_MS, maxAttempts: 3,
+    });
+  });
+  if (backgroundJobsEnabled) {
+    void jobProducer.enqueueOnce({
+      type: QueueNames.ACCOUNTING_SYNC, tenantId: "system", payload: {}, runAt: Date.now() + 60_000, maxAttempts: 3,
     }).catch(() => {});
   }
 

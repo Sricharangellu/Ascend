@@ -30,6 +30,8 @@ export const QueueNames = {
   DEMAND_SNAPSHOT: "demand_snapshot",
   /** SCALABILITY.md §5: a workflow run moved off the triggering request (WorkflowRunner dispatch:"queued"). */
   WORKFLOW_RUN: "workflow_run",
+  /** Nightly: post yesterday's ledger summary to connected QuickBooks / Xero companies. */
+  ACCOUNTING_SYNC: "accounting_sync",
 } as const;
 // "outbox_relay" (DB-8) retired in ACPA M1.2 — the shared Outbox reconciler
 // owns redelivery; stale relay jobs are purged at bootstrap.

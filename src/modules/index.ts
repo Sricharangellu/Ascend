@@ -16,6 +16,7 @@ import { billingModule } from "./billing/index.js";
 import { fulfillmentModule } from "./fulfillment/index.js";
 import { salesModule } from "./sales/index.js";
 import { accountingModule } from "./accounting/index.js";
+import { accountingSyncModule } from "./accounting_sync/index.js";
 import { shippingModule } from "./shipping/index.js";
 import { discountsModule } from "./discounts/index.js";
 import { settingsModule } from "./settings/index.js";
@@ -87,6 +88,7 @@ export const modules: PosModule[] = [
   fulfillmentModule,
   salesModule,
   accountingModule,
+  accountingSyncModule,
   shippingModule,
   discountsModule,
   settingsModule,

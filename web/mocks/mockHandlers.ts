@@ -3603,6 +3603,16 @@ mockHandlers.push(
     });
     return HttpResponse.json(session);
   }),
+  // Accounting connectors (QuickBooks / Xero): demo mode has no OAuth apps, so
+  // both show as not enabled on this server — same as a real server without credentials.
+  http.get(`${V1}/accounting-sync/connections`, async () => {
+    await lat();
+    return HttpResponse.json({
+      items: (["quickbooks", "xero"] as const).map((provider) => ({
+        provider, configured: false, connected: false, status: null, companyName: null, connectedAt: null, lastError: null,
+      })),
+    });
+  }),
   http.get(`${V1}/outlets/denominations`, async () => {
     await lat();
     return HttpResponse.json({
