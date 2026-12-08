@@ -138,6 +138,7 @@ import { inventoryReconciliationJob, INVENTORY_RECONCILIATION_INTERVAL_MS } from
 import { aiAssistantAnswerJob } from "./jobs/ai-assistant-answer.job.js";
 import { demandSnapshotJob, DEMAND_SNAPSHOT_INTERVAL_MS } from "./jobs/demand-snapshot.job.js";
 import { AccountingSyncService } from "../modules/accounting_sync/service.js";
+import { MarketingService, MARKETING_PUSH } from "../modules/marketing/service.js";
 
 export interface OrchestrationBootstrap {
   runner: WorkflowRunner;
@@ -396,6 +397,12 @@ export function bootstrapOrchestration(db: DB, events: EventBus): OrchestrationB
       maxAttempts: 3,
     }).catch(() => {});
   }
+
+  // Klaviyo pushes (consent changes, placed orders) — enqueued by the marketing
+  // module's event handlers so no checkout ever waits on Klaviyo.
+  jobConsumer.register(MARKETING_PUSH, async (job) => {
+    await new MarketingService(db).run(job.tenant_id, job.payload);
+  });
 
   // Nightly QuickBooks / Xero sync: yesterday (store-local) for every
   // connection. Each day posts at most once (unique run + provider idempotency key).

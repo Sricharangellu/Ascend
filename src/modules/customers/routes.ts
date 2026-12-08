@@ -155,6 +155,20 @@ export function registerRoutes(router: Router, service: CustomersService): void 
     }),
   );
 
+  // Marketing consent is captured at the counter, so any signed-in staff may
+  // record it; every change is audited with who made it.
+  router.put(
+    "/:id/marketing-consent",
+    handler(async (req, res) => {
+      const body = parseBody(
+        z.object({ email: z.boolean().optional(), sms: z.boolean().optional() })
+          .refine((b) => b.email !== undefined || b.sms !== undefined, { message: "send email and/or sms" }),
+        req.body);
+      const actor = (res.locals["auth"] as { userId?: string } | undefined)?.userId ?? "system";
+      res.json(await service.setMarketingConsent(String(req.params.id), body, tenantId(res), actor));
+    }),
+  );
+
   router.get(
     "/:id/summary",
     handler(async (req, res) => {

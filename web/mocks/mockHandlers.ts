@@ -3613,6 +3613,10 @@ mockHandlers.push(
       })),
     });
   }),
+  http.get(`${V1}/marketing/klaviyo`, async () => {
+    await lat();
+    return HttpResponse.json({ provider: "klaviyo", connected: false, status: null, listId: null, listName: null, lastError: null, lastSyncedAt: null, consenting: { email: 0, sms: 0 } });
+  }),
   http.get(`${V1}/outlets/denominations`, async () => {
     await lat();
     return HttpResponse.json({

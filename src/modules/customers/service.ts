@@ -2,6 +2,7 @@ import { v7 as uuidv7 } from "uuid";
 import type { DB } from "../../shared/db.js";
 import type { EventBus } from "../../shared/events.js";
 import { HttpError, notFound } from "../../shared/http.js";
+import { writeAudit } from "../../shared/audit.js";
 
 export interface CursorPage<T> {
   items: T[];
@@ -520,6 +521,36 @@ export class CustomersService {
 
   /** CRM summary: lifetime spend, visits, last visit, and a recent-orders timeline.
    *  Aggregates the shared orders table (completed orders) for this customer. */
+  /**
+   * Record a customer's marketing consent per channel. Only the channels sent
+   * change. Audited, and announced so a connected marketing tool can
+   * subscribe or unsubscribe them.
+   */
+  async setMarketingConsent(
+    id: string, consent: { email?: boolean; sms?: boolean }, tenantId: string, actorId = "system",
+  ): Promise<{ id: string; email_marketing_consent: boolean; sms_marketing_consent: boolean; marketing_consent_updated_at: number }> {
+    const before = await this.db.one<{ email_marketing_consent: boolean; sms_marketing_consent: boolean }>(
+      "SELECT email_marketing_consent, sms_marketing_consent FROM customers WHERE id = @id AND tenant_id = @t", { id, t: tenantId });
+    if (!before) throw notFound(`customer '${id}' not found`);
+    const next = {
+      email: consent.email ?? before.email_marketing_consent,
+      sms: consent.sms ?? before.sms_marketing_consent,
+    };
+    const now = Date.now();
+    await this.db.query(
+      `UPDATE customers SET email_marketing_consent = @e, sms_marketing_consent = @s, marketing_consent_updated_at = @now, updated_at = @now
+        WHERE id = @id AND tenant_id = @t`,
+      { e: next.email, s: next.sms, now, id, t: tenantId });
+    await writeAudit(this.db, {
+      tenantId, actorId, action: "customer.marketing_consent_changed", entityType: "customer", entityId: id,
+      before: { email: before.email_marketing_consent, sms: before.sms_marketing_consent }, after: next,
+    });
+    await this.events.publish("customer.marketing_consent_changed",
+      { tenantId, customerId: id, email: next.email, sms: next.sms,
+        previous: { email: before.email_marketing_consent, sms: before.sms_marketing_consent } }, id);
+    return { id, email_marketing_consent: next.email, sms_marketing_consent: next.sms, marketing_consent_updated_at: now };
+  }
+
   async summary(customerId: string, tenantId: string): Promise<CustomerSummary> {
     const customer = await this.get(customerId, tenantId);
     if (!customer) throw new HttpError(404, "not_found", `customer '${customerId}' not found`);

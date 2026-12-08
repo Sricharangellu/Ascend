@@ -199,7 +199,13 @@ CREATE INDEX IF NOT EXISTS cpp_product_idx  ON customer_product_prices (tenant_i
 
 export const customersModule: PosModule = {
   name: "customers",
-  migrations: [CREATE_CUSTOMERS_TABLE, CREATE_CUSTOMERS_INDEXES, ADD_PROFILE_COLUMNS, ADD_CUSTOMER_TYPE_FIELDS, ADD_CUSTOMER_XLSX_FIELDS, CREATE_LOYALTY_TIER_RULES, CREATE_CUSTOMER_ADDRESSES, CREATE_CUSTOMER_CONTACTS, CREATE_CUSTOMER_GROUPS, CREATE_CUSTOMER_NOTES, CREATE_CUSTOMER_PRODUCT_PRICES],
+  migrations: [CREATE_CUSTOMERS_TABLE, CREATE_CUSTOMERS_INDEXES, ADD_PROFILE_COLUMNS, ADD_CUSTOMER_TYPE_FIELDS, ADD_CUSTOMER_XLSX_FIELDS, CREATE_LOYALTY_TIER_RULES, CREATE_CUSTOMER_ADDRESSES, CREATE_CUSTOMER_CONTACTS, CREATE_CUSTOMER_GROUPS, CREATE_CUSTOMER_NOTES, CREATE_CUSTOMER_PRODUCT_PRICES,
+    // Marketing consent (Lightspeed parity): explicit, per channel, off by default.
+    // Nothing is sent to a marketing tool for a customer unless the matching flag is true.
+    `ALTER TABLE customers ADD COLUMN IF NOT EXISTS email_marketing_consent BOOLEAN NOT NULL DEFAULT false;
+     ALTER TABLE customers ADD COLUMN IF NOT EXISTS sms_marketing_consent BOOLEAN NOT NULL DEFAULT false;
+     ALTER TABLE customers ADD COLUMN IF NOT EXISTS marketing_consent_updated_at BIGINT;`,
+  ],
   async register({ db, events, router, outbox }) {
     const service = new CustomersService(db, events);
 

@@ -9,6 +9,7 @@ import { TableSkeleton } from "@/components/TableSkeleton";
 import { apiGet, apiPost, ApiResponseError } from "@/api-client/client";
 import { fmtDate } from "@/lib/date";
 import { AccountingConnectors } from "./_components/AccountingConnectors";
+import { KlaviyoCard } from "./_components/KlaviyoCard";
 
 interface SyncStatusReport {
   online: boolean;
@@ -159,6 +160,7 @@ export default function IntegrationsPage() {
         </section>
 
         <AccountingConnectors />
+        <KlaviyoCard />
 
         <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_24rem]">
           <Card className="overflow-hidden p-0">
