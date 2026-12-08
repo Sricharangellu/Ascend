@@ -77,7 +77,7 @@ export function registerRoutes(router: Router, service: DiscountsService): void 
   }).optional();
 
   router.post("/:id/redeem", handler(async (req, res) => {
-    const b = req.body && Object.keys(req.body).length > 0 ? parseBody(redeemSchema as z.ZodTypeAny, req.body) : undefined;
+    const b = req.body && Object.keys(req.body).length > 0 ? parseBody(redeemSchema, req.body) : undefined;
     res.json(await service.redeem(String(req.params.id), tenantId(res), b?.customerId, b?.orderId));
   }));
   router.post("/evaluate", handler(async (req, res) => {

@@ -30,7 +30,7 @@ const CreateStepBody = z.object({
   name: z.string().min(1).max(128),
   stepType: z.enum(STEP_TYPES),
   triggerCondition: z.enum(TRIGGER_CONDITIONS),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
   position: z.number().int().min(0).optional(),
 });
 

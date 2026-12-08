@@ -179,7 +179,7 @@ export function registerRoutes(router: Router, service: SettingsService): void {
           .object({
             businessType: z.enum(businessTypeValues).optional(),
             enabledModules: z.array(z.string().min(1)).optional(),
-            moduleFlags: z.record(z.boolean()).optional(),
+            moduleFlags: z.record(z.string(), z.boolean()).optional(),
           })
           .refine(
             (b) => b.businessType !== undefined || b.moduleFlags !== undefined || b.enabledModules !== undefined,

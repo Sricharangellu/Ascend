@@ -1465,6 +1465,17 @@ export class PurchasingService {
     );
   }
 
+  /** Mirror a cost price entered on the catalog product into product_costs.
+   *  Latest write wins — same as submitProductCost and PO receiving — so the
+   *  most recent cost the retailer (or a receipt) recorded is the one COGS uses. */
+  async setCatalogCost(tenantId: string, productId: string, costCents: number): Promise<void> {
+    await this.db.query(
+      `INSERT INTO product_costs (tenant_id, product_id, cost_cents, updated_at) VALUES (@t,@p,@c,@now)
+       ON CONFLICT (tenant_id, product_id) DO UPDATE SET cost_cents = EXCLUDED.cost_cents, updated_at = EXCLUDED.updated_at`,
+      { t: tenantId, p: productId, c: costCents, now: Date.now() },
+    );
+  }
+
   /** Set a product's confirmed cost (updates product_costs — the cost the
    *  inventory grid & COGS read — and notifies inventory to revalue). */
   async submitProductCost(tenantId: string, productId: string, costCents: number): Promise<{ product_id: string; cost_cents: number }> {

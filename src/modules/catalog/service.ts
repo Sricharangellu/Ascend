@@ -612,6 +612,7 @@ export class CatalogService {
 
     if (options.publishEvent !== false) {
       await this.publishProductCreated(product);
+      await this.publishCostSet(product);
     }
 
     await writeAudit(this.db, {
@@ -1199,6 +1200,7 @@ export class CatalogService {
 
     if (options.publishEvent !== false) {
       await this.publishProductUpdated(next, changed);
+      if (changed.raw_cost_price_cents !== undefined) await this.publishCostSet(next);
     }
 
     // Audit trail (product-detail Audit Log tab): one row per update() call
@@ -1229,6 +1231,24 @@ export class CatalogService {
     }
 
     return next;
+  }
+
+  /**
+   * The cost price a retailer types on a product is the cost COGS, margin and
+   * retail-proof must use. Purchasing owns `product_costs` (ADR-002: writes never
+   * cross module boundaries), so catalog announces the cost and purchasing
+   * upserts it. Gated by `publishEvent` like every other catalog event: callers
+   * that pass `publishEvent: false` are inside a transaction and must publish
+   * after commit (no such caller sets a cost today — variants don't inherit it).
+   */
+  private async publishCostSet(product: Product): Promise<void> {
+    const costCents = product.raw_cost_price_cents;
+    if (costCents == null || costCents <= 0) return;
+    await this.events.publish(
+      "product.cost_set",
+      { tenantId: product.tenant_id, productId: product.id, costCents },
+      product.id,
+    );
   }
 
   private async publishProductUpdated(product: Product, changed: Partial<Product>): Promise<void> {
@@ -1413,6 +1433,7 @@ export class CatalogService {
     // Per-row events for changed products — sync/ecommerce consumers unchanged.
     for (const r of changed) {
       await this.publishProductUpdated(r, { [field]: (r as unknown as Record<string, number>)[field] } as Partial<Product>);
+      if (target === "cost") await this.publishCostSet(r);
     }
 
     // Return the full selection in the caller's shape (updated rows).

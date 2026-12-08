@@ -1,0 +1,59 @@
+# Render Blueprint — STAGING (testing tier) backend only.
+#
+# Why this exists: PIPELINE.md / DEPLOYMENTS.md record that the testing-tier
+# backend has had no host since the Vercel backend projects were deleted
+# (2026-07-20), so every push to `staging` deploys the frontend and then fails
+# the `Testing smoke test` step (last: run 32544324355). Prod's Render service
+# is configured in the Render dashboard and is deliberately NOT described here —
+# applying this file cannot touch production.
+#
+# To activate (Sri, ~10 min, dashboard-only — nothing here runs until you do):
+#   1. Render → New → Blueprint → this repo → apply. Creates `ascend-staging`.
+#   2. Fill the `sync: false` secrets below with the TESTING (Supabase B) values
+#      — never the prod database. PIPELINE.md's configuration registry lists them.
+#   3. GitHub → Settings → Variables: STAGING_BACKEND_URL=https://<service>.onrender.com
+#      (the deploy-staging job is skipped until it is set) and, optionally,
+#      STAGING_BACKEND_ALIAS / STAGING_FRONTEND_ALIAS for stable aliases.
+#   4. Re-run the latest `staging` CI → `Testing smoke test` should go green.
+services:
+  - type: web
+    name: ascend-staging
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    branch: staging
+    autoDeploy: true
+    plan: starter
+    # /readyz (not /healthz) — it fails when Postgres is unreachable, matching
+    # the Dockerfile HEALTHCHECK rationale.
+    healthCheckPath: /readyz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3001"
+      - key: DATABASE_URL          # Supabase B (testing) connection string
+        sync: false
+      - key: PG_CA_CERT_B64        # verified TLS to Supabase (C-3); prefer over PG_SSL_NO_VERIFY
+        sync: false
+      - key: JWT_SECRET            # strong random value; prod rejects weak/placeholder secrets
+        generateValue: true
+      - key: WEBHOOK_SECRET_KEY    # fails closed in production when unset
+        generateValue: true
+      - key: JOBS_TICK_SECRET
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: METRICS_TOKEN
+        generateValue: true
+      - key: ALLOWED_ORIGINS       # the staging frontend origin(s), comma-separated
+        sync: false
+      - key: APP_URL               # the staging frontend URL
+        sync: false
+      - key: STRIPE_SECRET_KEY     # Stripe TEST-mode key only
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: REDIS_URL             # optional — in-memory fallback when unset
+        sync: false
+      - key: SENTRY_DSN            # optional
+        sync: false
