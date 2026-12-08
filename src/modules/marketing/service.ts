@@ -132,12 +132,13 @@ export class MarketingService {
          FROM customers WHERE id = @id AND tenant_id = @t`, { id, t: tenantId });
   }
 
+  /** Contact details are included per channel ONLY with that channel's consent. */
   private profile(c: CustomerRow): KlaviyoProfile {
     const [first, ...rest] = (c.name ?? "").trim().split(/\s+/);
     return {
       externalId: c.id,
-      email: c.email?.trim() || null,
-      phone: e164(c.phone),
+      email: c.email_marketing_consent ? c.email?.trim() || null : null,
+      phone: c.sms_marketing_consent ? e164(c.phone) : null,
       firstName: c.first_name ?? (first || null),
       lastName: c.last_name ?? (rest.join(" ") || null),
     };
@@ -149,7 +150,12 @@ export class MarketingService {
     const p = this.profile(c);
     const now = { email: c.email_marketing_consent, sms: c.sms_marketing_consent };
     const withdrawn = { email: job.previous.email && !now.email, sms: job.previous.sms && !now.sms };
-    if (withdrawn.email || withdrawn.sms) await setSubscription(apiKey, listId, p, withdrawn, false);
+    if (withdrawn.email || withdrawn.sms) {
+      // Unsubscribing needs the address that WAS subscribed; it is only ever
+      // sent on the unsubscribe call for the channel being withdrawn.
+      const target = { email: withdrawn.email ? c.email?.trim() || null : null, phone: withdrawn.sms ? e164(c.phone) : null };
+      await setSubscription(apiKey, listId, target, withdrawn, false);
+    }
     if (now.email || now.sms) {
       await upsertProfile(apiKey, p);
       await setSubscription(apiKey, listId, p, now, true);

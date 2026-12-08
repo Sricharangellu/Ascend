@@ -410,7 +410,7 @@ export function TenderScreen({
         {showCardReader && (
           <CardReaderScreen
             orderId={order.id}
-            amountCents={totalCents}
+            amountCents={cardSplitCentsRef.current > 0 ? cardSplitCentsRef.current : totalCents}
             tipCents={tipDue}
             onComplete={handleCardReaderComplete}
             onCancel={handleCardReaderCancel}

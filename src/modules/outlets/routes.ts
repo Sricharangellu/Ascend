@@ -19,7 +19,7 @@ const registerSchema = z.object({ name: z.string().min(1) });
 const statusSchema = z.object({ status: z.enum(["open", "closed"]) });
 const openSessionSchema = z.object({ openingFloatCents: z.number().int().nonnegative().optional() });
 const closeSessionSchema = z.object({
-  countedCashCents: z.number().int().nonnegative().optional(),
+  countedCashCents: z.number().int().nonnegative().max(1_000_000_000_00).optional(), // ≤ $1bn: typo guard + BIGINT-safe
   // Count by denomination (Lightspeed parity); the server tallies the total.
   denominations: z.array(z.object({
     valueCents: z.number().int().positive(),

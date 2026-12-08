@@ -41,7 +41,7 @@ const FAILED_STATUSES = new Set(["canceled", "requires_payment_method"]);
 
 export function CardReaderScreen({
   orderId,
-  amountCents: _amountCents,
+  amountCents,
   tipCents = 0,
   onComplete,
   onCancel,
@@ -114,6 +114,9 @@ export function CardReaderScreen({
       try {
         const res = await apiPost<TerminalStartResponse>("/api/v1/payments/terminal/start", {
           orderId,
+          // The server charges exactly this (≤ order + tip) and later requires
+          // the recorded card amount to match what the reader collected.
+          amountCents,
           ...(tipCents > 0 ? { tipCents } : {}),
         });
         if (cancelledRef.current) return;
@@ -137,7 +140,7 @@ export function CardReaderScreen({
       cancelledRef.current = true;
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     };
-  }, [orderId, poll, tipCents]);
+  }, [orderId, poll, tipCents, amountCents]);
 
   const handleCancel = useCallback(() => {
     if (phase === "approved") return;

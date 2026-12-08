@@ -47,9 +47,14 @@ export function registerRoutes(router: Router, service: PaymentsService): void {
   router.post(
     "/terminal/start",
     handler(async (req: Request, res: Response) => {
-      const { orderId, tipCents } = parseBody(
-        z.object({ orderId: z.string().min(1), tipCents: z.number().int().nonnegative().optional() }), req.body);
-      const result = await service.createTerminalIntent(orderId, tenantId(res), tipCents ?? 0);
+      const { orderId, tipCents, amountCents } = parseBody(
+        z.object({
+          orderId: z.string().min(1),
+          tipCents: z.number().int().nonnegative().optional(),
+          // Split tender: charge only the card portion on the reader.
+          amountCents: z.number().int().positive().optional(),
+        }), req.body);
+      const result = await service.createTerminalIntent(orderId, tenantId(res), tipCents ?? 0, amountCents);
       res.status(201).json(result);
     }),
   );

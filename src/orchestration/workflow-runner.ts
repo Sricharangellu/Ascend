@@ -6,6 +6,8 @@ import { WorkflowStateStore } from "./state/workflow-state.store.js";
 import { moduleLogger } from "../shared/logger.js";
 
 const log = moduleLogger("workflow-runner");
+/** A workflow instance not updated for this long is treated as abandoned. */
+const STALE_INSTANCE_MS = 10 * 60 * 1000;
 import { CompensationRunner } from "./compensations/compensation-runner.js";
 import { OrchestrationLogger } from "./telemetry/orchestration-logger.js";
 import { EventTypes } from "./events/event-types.js";
@@ -58,6 +60,8 @@ export class WorkflowRunner {
     for (const trigger of def.triggers) {
       this.events.on(trigger, async (event: DomainEvent) => {
         if (queued && this.queue) {
+          // Redis fan-out re-dispatches to every instance; only the origin enqueues.
+          if ((event as { _origin?: string })._origin) return;
           await this.enqueueRun(def.type, event);
           return;
         }
@@ -93,7 +97,11 @@ export class WorkflowRunner {
     this.queue.kick?.();
   }
 
-  /** Job handler for QueueNames.WORKFLOW_RUN. Throws on failure so the queue retries. */
+  /**
+   * Job handler for QueueNames.WORKFLOW_RUN. Infrastructure errors throw so the
+   * queue retries; a failed STEP is compensated inside execute() and recorded
+   * on the workflow instance (same as inline), not retried by the queue.
+   */
   async runQueued(rawPayload: string | Record<string, unknown>): Promise<void> {
     const payload = (typeof rawPayload === "string" ? JSON.parse(rawPayload) : rawPayload) as {
       workflowType?: string;
@@ -116,7 +124,12 @@ export class WorkflowRunner {
 
     // Idempotency: don't start the same workflow twice for the same correlation.
     const existing = await this.stateStore.getByCorrelation(correlationId, def.type, tenantId);
-    if (existing && existing.status !== "failed") return;
+    // A pending/running instance older than STALE_INSTANCE_MS was abandoned by a
+    // crash or an infrastructure error mid-run: let the retry run it again
+    // instead of skipping it forever.
+    const stale = existing && (existing.status === "pending" || existing.status === "running")
+      && Date.now() - Number((existing as { updated_at?: number }).updated_at ?? 0) > STALE_INSTANCE_MS;
+    if (existing && existing.status !== "failed" && !stale) return;
 
     let ctx = def.buildContext(raw, tenantId);
 

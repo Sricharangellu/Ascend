@@ -15,7 +15,11 @@ const log = moduleLogger("payments");
 // interface (see gateway.ts) — never to the Stripe SDK directly. Swapping or
 // adding a payment gateway means changing this one line, not this file's
 // checkout logic.
-const gateway: PaymentGatewayAdapter = stripeGatewayAdapter;
+let gateway: PaymentGatewayAdapter = stripeGatewayAdapter;
+/** Test seam: substitute the gateway (never called by production code). */
+export function setPaymentGatewayForTests(g: PaymentGatewayAdapter | null): void {
+  gateway = g ?? stripeGatewayAdapter;
+}
 
 export type PaymentMethod = "cash" | "card" | "split" | "store_credit" | "gift_card";
 export type PaymentStatus = "captured" | "declined" | "queued_offline";
@@ -33,6 +37,8 @@ export interface PaymentRecord {
   tip_cents: Cents;
   /** Staff member who took the payment (tips report attribution). */
   collected_by: string | null;
+  /** Gateway intent this payment consumed — unique, so an intent pays once. */
+  stripe_intent_id?: string | null;
   card_last4: string | null;
   auth_code: string | null;
   status: PaymentStatus;
@@ -83,6 +89,7 @@ function simulateCardRead(): { last4: string; authCode: string } {
 async function resolveCardFromStripe(
   stripePaymentIntentId: string | undefined,
   amountCents: Cents,
+  bind: { tenantId: string; orderId: string },
 ): Promise<{ cardCents: Cents; last4: string | null; authCode: string | null }> {
   if (gateway.isConfigured()) {
     if (!stripePaymentIntentId) {
@@ -95,6 +102,17 @@ async function resolveCardFromStripe(
       throw badRequest(
         `Stripe PaymentIntent ${stripePaymentIntentId} has status '${intent.status}' — only 'succeeded' intents can be recorded.`,
       );
+    }
+    // The recorded card amount must be exactly what the card was charged, and
+    // the intent must have been created for THIS order — otherwise a cashier
+    // could record a tip (or a sale) the card never paid, or replay another
+    // order's intent.
+    if (intent.metadata["tenantId"] !== bind.tenantId || intent.metadata["orderId"] !== bind.orderId) {
+      throw new HttpError(409, "intent_mismatch", `PaymentIntent ${stripePaymentIntentId} was not created for this order`);
+    }
+    if (intent.amountReceivedCents !== amountCents) {
+      throw new HttpError(409, "amount_mismatch",
+        `card was charged ${intent.amountReceivedCents ?? 0} but ${amountCents} is being recorded`);
     }
     return { cardCents: amountCents, last4: intent.last4, authCode: intent.authCode };
   }
@@ -246,7 +264,7 @@ export class PaymentsService {
         if (due <= 0) {
           throw badRequest(`cannot charge card for non-positive amount ${due}`);
         }
-        const cardResult = await resolveCardFromStripe(input.stripePaymentIntentId, due);
+        const cardResult = await resolveCardFromStripe(input.stripePaymentIntentId, due, { tenantId, orderId: input.orderId });
         cardCents = cardResult.cardCents;
         cardLast4 = cardResult.last4;
         authCode = cardResult.authCode;
@@ -272,7 +290,7 @@ export class PaymentsService {
         cashCents = cash;
         cardCents = card;
         if (card > 0) {
-          const cardResult = await resolveCardFromStripe(input.stripePaymentIntentId, card);
+          const cardResult = await resolveCardFromStripe(input.stripePaymentIntentId, card, { tenantId, orderId: input.orderId });
           cardLast4 = cardResult.last4;
           authCode = cardResult.authCode;
         }
@@ -331,6 +349,7 @@ export class PaymentsService {
       change_cents: changeCents,
       tip_cents: tip,
       collected_by: actorId === "system" ? null : actorId,
+      stripe_intent_id: gateway.isConfigured() ? input.stripePaymentIntentId ?? null : null,
       card_last4: cardLast4,
       auth_code: authCode,
       status,
@@ -389,10 +408,10 @@ export class PaymentsService {
       await tdb.query(
         `INSERT INTO payments
            (id, tenant_id, order_id, method, amount_cents, cash_cents, card_cents,
-            change_cents, tip_cents, collected_by, card_last4, auth_code, status, created_at)
+            change_cents, tip_cents, collected_by, stripe_intent_id, card_last4, auth_code, status, created_at)
          VALUES
            (@id, @tenant_id, @order_id, @method, @amount_cents, @cash_cents, @card_cents,
-            @change_cents, @tip_cents, @collected_by, @card_last4, @auth_code, @status, @created_at)`,
+            @change_cents, @tip_cents, @collected_by, @stripe_intent_id, @card_last4, @auth_code, @status, @created_at)`,
         record as unknown as Record<string, unknown>,
       );
 
@@ -511,7 +530,7 @@ export class PaymentsService {
     };
   }
 
-  async createTerminalIntent(orderId: string, tenantId: string, tipCents = 0): Promise<{
+  async createTerminalIntent(orderId: string, tenantId: string, tipCents = 0, cardPortionCents?: number): Promise<{
     intentId: string;
     status: string;
     readerId: string;
@@ -534,8 +553,15 @@ export class PaymentsService {
     }
 
     const owed = await this.loadOrderOwed(orderId, tenantId);
-    // The reader charges order + tip; capture() later checks the intent for the same total.
-    return gateway.createTerminalIntent(Money.add(owed, validateTip(tipCents, owed, "card")), readerId);
+    // The reader charges order + tip (or, for split, just the card portion);
+    // capture() then requires amount_received to equal what it records, and
+    // the bound tenant/order to match.
+    const due = Money.add(owed, validateTip(tipCents, owed, "card"));
+    const amount = cardPortionCents ?? due;
+    if (!Number.isInteger(amount) || amount <= 0 || amount > due) {
+      throw badRequest(`card amount must be between 1 and ${due}`);
+    }
+    return gateway.createTerminalIntent(amount, readerId, { tenantId, orderId });
   }
 
   /**

@@ -49,6 +49,11 @@ export interface SyncRun {
 /** UTC epoch-ms bounds of a local calendar day in an IANA timezone. */
 export function localDayBounds(day: string, timeZone: string): { start: number; end: number } {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HttpError(400, "validation_error", "day must be YYYY-MM-DD");
+  const [cy, cm, cd] = day.split("-").map(Number) as [number, number, number];
+  const check = new Date(Date.UTC(cy, cm - 1, cd));
+  if (check.getUTCFullYear() !== cy || check.getUTCMonth() !== cm - 1 || check.getUTCDate() !== cd) {
+    throw new HttpError(400, "validation_error", `${day} is not a real date`);
+  }
   const offsetAt = (utcMs: number): number => {
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
@@ -107,6 +112,7 @@ export class AccountingSyncService {
     const provider = this.assertProvider(providerRaw);
     const state = randomBytes(24).toString("base64url");
     const url = authorizeUrl(provider, state); // throws 503 when the server has no client credentials
+    await this.db.query("DELETE FROM accounting_oauth_states WHERE created_at < @cutoff", { cutoff: Date.now() - STATE_TTL_MS });
     await this.db.query(
       `INSERT INTO accounting_oauth_states (state, tenant_id, provider, actor_id, created_at) VALUES (@s,@t,@p,@a,@now)`,
       { s: state, t: tenantId, p: provider, a: actorId, now: Date.now() });
@@ -114,12 +120,12 @@ export class AccountingSyncService {
   }
 
   /** Step 2: the browser comes back with ?code&state(&realmId) and the app posts them here. */
-  async completeConnect(tenantId: string, providerRaw: string, input: { code: string; state: string; realmId?: string }) {
+  async completeConnect(tenantId: string, providerRaw: string, input: { code: string; state: string; realmId?: string }, actorId: string) {
     const provider = this.assertProvider(providerRaw);
-    // One-time and tenant-bound: a state from another tenant or replayed is rejected.
+    // One-time, and bound to the tenant AND the owner who started the flow.
     const claimed = await this.db.query<{ created_at: string }>(
-      "DELETE FROM accounting_oauth_states WHERE state = @s AND tenant_id = @t AND provider = @p RETURNING created_at",
-      { s: input.state, t: tenantId, p: provider });
+      "DELETE FROM accounting_oauth_states WHERE state = @s AND tenant_id = @t AND provider = @p AND actor_id = @a RETURNING created_at",
+      { s: input.state, t: tenantId, p: provider, a: actorId });
     const row = claimed[0];
     if (!row || Date.now() - Number(row.created_at) > STATE_TTL_MS) {
       throw new HttpError(400, "invalid_state", "This connection link has expired or was already used — start again.");
@@ -181,11 +187,19 @@ export class AccountingSyncService {
   /** A valid access token, refreshed (and the rotated refresh token saved) when near expiry. */
   private async accessToken(c: ConnectionRow): Promise<string> {
     if (Number(c.expires_at) - REFRESH_SKEW_MS > Date.now()) return decryptSecret(c.access_token);
-    const t = await refreshTokens(c.provider, decryptSecret(c.refresh_token));
-    await this.db.query(
-      "UPDATE accounting_connections SET access_token=@at, refresh_token=@rt, expires_at=@exp WHERE tenant_id=@t AND provider=@p",
-      { at: encryptSecret(t.accessToken), rt: encryptSecret(t.refreshToken), exp: t.expiresAt, t: c.tenant_id, p: c.provider });
-    return t.accessToken;
+    // Providers rotate refresh tokens, so two concurrent refreshes would leave
+    // the loser's (stored) token dead. Lock the row, re-read, refresh once.
+    return this.db.withTenant(c.tenant_id).tx(async (tdb) => {
+      const fresh = await tdb.one<ConnectionRow>(
+        "SELECT * FROM accounting_connections WHERE tenant_id=@t AND provider=@p FOR UPDATE", { t: c.tenant_id, p: c.provider });
+      if (!fresh) throw new HttpError(409, "not_connected", `${c.provider} is not connected`);
+      if (Number(fresh.expires_at) - REFRESH_SKEW_MS > Date.now()) return decryptSecret(fresh.access_token); // a peer refreshed
+      const t = await refreshTokens(c.provider, decryptSecret(fresh.refresh_token));
+      await tdb.query(
+        "UPDATE accounting_connections SET access_token=@at, refresh_token=@rt, expires_at=@exp WHERE tenant_id=@t AND provider=@p",
+        { at: encryptSecret(t.accessToken), rt: encryptSecret(t.refreshToken), exp: t.expiresAt, t: c.tenant_id, p: c.provider });
+      return t.accessToken;
+    });
   }
 
   /**
@@ -262,7 +276,10 @@ export class AccountingSyncService {
       "SELECT tenant_id, provider FROM accounting_connections LIMIT 5000");
     let posted = 0;
     for (const c of conns) {
-      const day = localDay(now - 86_400_000, await this.timezone(c.tenant_id));
+      const tz = await this.timezone(c.tenant_id);
+      // Calendar yesterday: one ms before today's local midnight (now − 24 h
+      // skips the 23-hour spring-forward day in the hour after midnight).
+      const day = localDay(localDayBounds(localDay(now, tz), tz).start - 1, tz);
       try {
         const run = await this.syncDay(c.tenant_id, c.provider, day);
         if (run.status === "posted") posted++;

@@ -40,7 +40,9 @@ async function call(apiKey: string, method: string, path: string, body?: unknown
   if (!res.ok) {
     const why = json.errors?.[0];
     const code = res.status === 401 || res.status === 403 ? "provider_auth_failed" : "provider_rejected";
-    throw new HttpError(502, code, `Klaviyo ${method} ${path} failed (${res.status}${why ? `: ${why.detail ?? why.title}` : ""})`);
+    // Only the generic title: Klaviyo's `detail` can echo the email/phone sent,
+    // and this message is stored on the integration and shown in the UI.
+    throw new HttpError(502, code, `Klaviyo ${method} ${path.split("/")[1]} failed (${res.status}${why?.title ? `: ${why.title}` : ""})`);
   }
   return json;
 }

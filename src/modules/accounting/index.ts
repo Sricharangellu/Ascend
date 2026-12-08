@@ -152,6 +152,9 @@ export const accountingModule: PosModule = {
     });
 
     // POS payment captured → cash up, revenue recognized, tips held as a liability.
+    // A later full refund (order.refunded below) reverses the order total only:
+    // the tip stays owed to staff in 2300 — refunding a tip is a separate,
+    // manual decision. (Known v1 behaviour, recorded 2026-12-08.)
     // amountCents is the order amount owed — change given is already outside it
     // (cash tendered − change = owed + tip), so change is NOT subtracted again.
     // Subtracting it under-posted cash and revenue on every sale that gave change.

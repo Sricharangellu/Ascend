@@ -107,7 +107,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS loyalty_tier_rules_tenant_level_idx ON loyalty
 /**
  * Customers + loyalty. Tenant-scoped. Reacts to `payment.captured`: looks up the
  * paid order's customer and awards loyalty points ($1 net spent = 1 point).
- * Net spent = amountCents − changeCents (i.e. the order total, change excluded).
+ * Net spent = amountCents — already the order amount owed (change given is
+ * outside it, tips are not part of it). Subtracting changeCents again, as this
+ * used to, under-awarded points on every cash sale that gave change.
  */
 const CREATE_CUSTOMER_ADDRESSES = `
 CREATE TABLE IF NOT EXISTS customer_addresses (
@@ -224,7 +226,7 @@ export const customersModule: PosModule = {
       if (!tenantId || !orderId) return;
       const customerId = await service.customerForOrder(orderId, tenantId);
       if (!customerId) return; // walk-in / no loyalty account
-      const netSpent = (p.amountCents ?? 0) - (p.changeCents ?? 0);
+      const netSpent = p.amountCents ?? 0;
       const points = Math.floor(netSpent / 100);
       if (points <= 0) return;
       if (!(await claimEventOnce(db, "customers.loyalty", event as DomainEvent))) return; // already awarded

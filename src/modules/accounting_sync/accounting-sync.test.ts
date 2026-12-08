@@ -58,7 +58,7 @@ async function connect(app: App, provider: "quickbooks" | "xero") {
   assert.equal(start.status, 201, JSON.stringify(start.json));
   const state = new URL(start.json.authorizeUrl).searchParams.get("state")!;
   const cb = await call(app.express, "POST", `/api/v1/accounting-sync/${provider}/callback`, {
-    code: "auth-code-1", state, ...(provider === "quickbooks" ? { realmId: "realm-123" } : {}),
+    code: "auth-code-1", state, ...(provider === "quickbooks" ? { realmId: "9130356781234" } : {}),
   });
   assert.equal(cb.status, 200, JSON.stringify(cb.json));
   return state;
@@ -86,9 +86,9 @@ test("QuickBooks: OAuth connect, mapping required, one balanced journal per day,
   // A wrong state is rejected; the right one is single-use.
   const bad = await call(app.express, "POST", "/api/v1/accounting-sync/quickbooks/callback", { code: "c", state: "forged", realmId: "r" });
   assert.equal(bad.status, 400);
-  const ok = await call(app.express, "POST", "/api/v1/accounting-sync/quickbooks/callback", { code: "auth-code-1", state, realmId: "realm-123" });
+  const ok = await call(app.express, "POST", "/api/v1/accounting-sync/quickbooks/callback", { code: "auth-code-1", state, realmId: "9130356781234" });
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
-  const replay = await call(app.express, "POST", "/api/v1/accounting-sync/quickbooks/callback", { code: "auth-code-1", state, realmId: "realm-123" });
+  const replay = await call(app.express, "POST", "/api/v1/accounting-sync/quickbooks/callback", { code: "auth-code-1", state, realmId: "9130356781234" });
   assert.equal(replay.status, 400, "state is one-time");
 
   const tokenCall = calls.find((c) => c.url.includes("/tokens/bearer"))!;
@@ -124,7 +124,7 @@ test("QuickBooks: OAuth connect, mapping required, one balanced journal per day,
 
   const post = calls.filter((c) => c.url.includes("/journalentry"));
   assert.equal(post.length, 1);
-  assert.match(post[0]!.url, /^https:\/\/sandbox-quickbooks\.api\.intuit\.com\/v3\/company\/realm-123\/journalentry\?minorversion=75&requestid=ASC-20261207-/);
+  assert.match(post[0]!.url, /^https:\/\/sandbox-quickbooks\.api\.intuit\.com\/v3\/company\/9130356781234\/journalentry\?minorversion=75&requestid=ASC-20261207-/);
   assert.equal(post[0]!.headers["authorization"], "Bearer at_1");
   const je = JSON.parse(post[0]!.body);
   assert.equal(je.TxnDate, day);
@@ -217,4 +217,12 @@ test("OAuth tokens are encrypted at rest when WEBHOOK_SECRET_KEY is set", async 
   } finally {
     delete process.env["WEBHOOK_SECRET_KEY"];
   }
+});
+
+test("dates: impossible days rejected; nightly 'yesterday' survives a 23-hour DST day", async () => {
+  assert.throws(() => localDayBounds("2026-02-31", "UTC"), /not a real date/);
+  // 00:30 local on Mar 9 2026 in New York (after the 23-hour Mar 8): yesterday is Mar 8.
+  const now = Date.parse("2026-03-09T04:30:00Z");
+  const tz = "America/New_York";
+  assert.equal(localDay(localDayBounds(localDay(now, tz), tz).start - 1, tz), "2026-03-08");
 });

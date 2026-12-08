@@ -159,3 +159,16 @@ test("klaviyo: not connected → nothing queued; backfill queues every consentin
   await app.drainJobs();
   assert.ok(sent.some((s) => s.path === "/profile-import" && s.body.data.attributes.email === "early@example.com"));
 });
+
+test("klaviyo: an SMS-only subscriber's email address is never sent (security review)", async () => {
+  const app = await buildApp({ schema: schema() });
+  const sent = fakeKlaviyo();
+  await connectKlaviyo(app);
+  const id = await customer(app, "Sam Sms", "sam@example.com", "+13125550111");
+  await call(app.express, "PUT", `/api/v1/customers/${id}/marketing-consent`, { sms: true });
+  sent.length = 0;
+  await app.drainJobs();
+  assert.ok(sent.some((s) => s.path === "/profile-subscription-bulk-create-jobs"));
+  assert.equal(JSON.stringify(sent).includes("sam@example.com"), false, "email not sent without email consent");
+  assert.ok(JSON.stringify(sent).includes("+13125550111"));
+});

@@ -71,9 +71,9 @@ export const accountingSyncModule: PosModule = {
     }));
     router.post("/:provider/callback", owner, handler(async (req, res) => {
       const body = parseBody(z.object({
-        code: z.string().min(1).max(2000), state: z.string().min(1).max(200), realmId: z.string().min(1).max(64).optional(),
+        code: z.string().min(1).max(2000), state: z.string().min(1).max(200), realmId: z.string().regex(/^\d{1,32}$/).optional(),
       }), req.body);
-      res.json(await service.completeConnect(tenantId(res), p(req), body));
+      res.json(await service.completeConnect(tenantId(res), p(req), body, userId(res)));
     }));
     router.delete("/:provider", owner, handler(async (req, res) => {
       await service.disconnect(tenantId(res), p(req));

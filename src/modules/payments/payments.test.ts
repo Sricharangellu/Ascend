@@ -568,3 +568,70 @@ test("tips report: totals by tender and by staff, manager-only, window-bounded",
   const past = await request(app, "GET", `/api/payments/tips?from=0&to=${Date.now() - 3_600_000}`, undefined, "manager");
   assert.equal(past.body.totalTipsCents, 0, "outside the window");
 });
+
+// ── Security review 2026-12-08: the recorded card amount must be what the card paid ──
+import { setPaymentGatewayForTests } from "./service.js";
+
+function fakeGateway(intents: Record<string, { amountReceivedCents: number; metadata: Record<string, string> }>) {
+  setPaymentGatewayForTests({
+    name: "fake",
+    isConfigured: () => true,
+    async createTerminalIntent() { return { intentId: "pi_new", status: "requires_payment_method", readerId: "rdr" }; },
+    async retrieveIntent(id: string) {
+      const i = intents[id];
+      return { status: i ? "succeeded" : "canceled", last4: "4242", authCode: "A1", amountReceivedCents: i?.amountReceivedCents ?? null, metadata: i?.metadata ?? {} };
+    },
+    async cancelIntent() {},
+  });
+}
+
+test("card capture: amount, order binding and single use of the gateway intent are enforced", async () => {
+  const app = await buildApp({ schema: __schema() });
+  try {
+    await seedOrder(app, { id: "ord_pi_1", totalCents: 100 });
+    await seedOrder(app, { id: "ord_pi_2", totalCents: 100 });
+    fakeGateway({
+      pi_100: { amountReceivedCents: 100, metadata: { tenantId: "tnt_demo", orderId: "ord_pi_1" } },
+      pi_200: { amountReceivedCents: 200, metadata: { tenantId: "tnt_demo", orderId: "ord_pi_1" } },
+    });
+
+    // A $1 charge can't be recorded as $1 + a $1 tip.
+    const inflated = await capture(app, { orderId: "ord_pi_1", method: "card", tipCents: 100, stripePaymentIntentId: "pi_100" });
+    assert.equal(inflated.status, 409);
+    assert.equal(inflated.body.error.code, "amount_mismatch");
+
+    // Another order's intent can't pay this one.
+    const foreign = await capture(app, { orderId: "ord_pi_2", method: "card", stripePaymentIntentId: "pi_100" });
+    assert.equal(foreign.status, 409);
+    assert.equal(foreign.body.error.code, "intent_mismatch");
+
+    // Matching charge records, with the tip the card really paid.
+    const ok = await capture(app, { orderId: "ord_pi_1", method: "card", tipCents: 100, stripePaymentIntentId: "pi_200" });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.equal(ok.body.tip_cents, 100);
+
+    // The same intent can't be recorded twice (even with a fresh idempotency key).
+    await seedOrder(app, { id: "ord_pi_3", totalCents: 100 });
+    const replay = await capture(app, { orderId: "ord_pi_1", method: "card", tipCents: 100, stripePaymentIntentId: "pi_200", idempotencyKey: "k-new" });
+    assert.notEqual(replay.status, 201, "one payment per intent");
+  } finally {
+    setPaymentGatewayForTests(null);
+  }
+});
+
+test("loyalty: a cash sale with change earns points on the full sale (regression)", async () => {
+  const app = await buildApp({ schema: __schema() });
+  await app.db.query(
+    "INSERT INTO customers (id, tenant_id, name, points, created_at, updated_at) VALUES ('cus_loy_change', 'tnt_demo', 'Loyal', 0, @n, @n)",
+    { n: Date.now() });
+  const cust = { id: "cus_loy_change" };
+  const before = await app.db.one<{ points: string }>("SELECT points::text FROM customers WHERE id = @id", { id: cust!.id });
+  const now = Date.now();
+  await app.db.query(
+    `INSERT INTO orders (id, tenant_id, order_number, state_code, status, subtotal_cents, discount_cents, tax_cents, total_cents, customer_id, created_at, updated_at)
+     VALUES ('ord_loy_change', 'tnt_demo', 'ON-loy', 'CA', 'open', 9000, 0, 0, 9000, @c, @now, @now)`, { c: cust!.id, now });
+  const r = await capture(app, { orderId: "ord_loy_change", method: "cash", cashCents: 10000 });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const after = await app.db.one<{ points: string }>("SELECT points::text FROM customers WHERE id = @id", { id: cust!.id });
+  assert.equal(Number(after!.points) - Number(before!.points), 90, "$90 sale = 90 points (was 80: change subtracted twice)");
+});

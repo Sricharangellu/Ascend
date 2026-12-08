@@ -43,6 +43,10 @@ export const paymentsModule: PosModule = {
     `ALTER TABLE payments ADD COLUMN IF NOT EXISTS tip_cents BIGINT NOT NULL DEFAULT 0;
      ALTER TABLE payments ADD COLUMN IF NOT EXISTS collected_by TEXT;
      CREATE INDEX IF NOT EXISTS payments_tenant_tips_idx ON payments (tenant_id, created_at) WHERE tip_cents > 0;`,
+    // One payment per gateway intent: a succeeded intent can't be recorded twice
+    // (security review 2026-12-08 — intent replay across orders).
+    `ALTER TABLE payments ADD COLUMN IF NOT EXISTS stripe_intent_id TEXT;
+     CREATE UNIQUE INDEX IF NOT EXISTS payments_stripe_intent_uq ON payments (stripe_intent_id) WHERE stripe_intent_id IS NOT NULL;`,
   ],
   register(ctx: ModuleContext): void {
     const service = new PaymentsService(ctx.db, ctx.events);
