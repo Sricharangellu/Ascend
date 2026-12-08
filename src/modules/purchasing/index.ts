@@ -101,6 +101,18 @@ CREATE TABLE IF NOT EXISTS product_costs (
   PRIMARY KEY (tenant_id, product_id)
 );`;
 
+// Retail proof: a cost price entered on the product (catalog's
+// raw_cost_price_cents) is a real cost. Backfill product_costs for products that
+// have one but never went through a PO, so COGS/margin stop reading them as 0.
+// Never overwrites an existing (e.g. PO landed) cost. Cross-domain READ of
+// products is allowed by ADR-002; the write stays in purchasing's own table.
+const BACKFILL_PRODUCT_COSTS_FROM_CATALOG = `
+INSERT INTO product_costs (tenant_id, product_id, cost_cents, updated_at)
+SELECT p.tenant_id, p.id, p.raw_cost_price_cents, p.updated_at
+  FROM products p
+ WHERE p.raw_cost_price_cents IS NOT NULL AND p.raw_cost_price_cents > 0
+ON CONFLICT (tenant_id, product_id) DO NOTHING;`;
+
 const INDEXES = `
 CREATE INDEX IF NOT EXISTS po_tenant_status_idx ON purchase_orders (tenant_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS pol_tenant_po_idx ON purchase_order_lines (tenant_id, po_id);
@@ -525,9 +537,16 @@ ALTER TABLE po_bills ADD COLUMN IF NOT EXISTS variance_override_by TEXT;
  *  `purchase_order.received`; inventory listens and increments stock. */
 export const purchasingModule: PosModule = {
   name: "purchasing",
-  migrations: [CREATE_SUPPLIERS, CREATE_PURCHASE_ORDERS, CREATE_PO_LINES, ALTER_PO_LINES, ALTER_PO_RECEIVE_STATUS, CREATE_PRODUCT_COSTS, CREATE_VENDOR_CREDITS, CREATE_VENDOR_RETURNS, INDEXES, ALTER_PO_XLSX_FIELDS, ALTER_SUPPLIERS_VENDOR_FIELDS, ALTER_SUPPLIERS_VENDOR_360, ALTER_PO_LANDED_COSTS, CREATE_SUPPLIER_ADDRESSES, ADD_PO_LINE_FK, ADD_PURCHASING_UPDATED_AT_TRIGGERS, CREATE_PO_DOCUMENTS, CREATE_PO_APPROVALS, SEED_PO_COUNTER, CREATE_REQUISITIONS, CREATE_EDI_IMPORTS, CREATE_PO_BILLS, CREATE_RECEIVING_SESSIONS, ALTER_PO_BILLS_OVERRIDE],
+  migrations: [CREATE_SUPPLIERS, CREATE_PURCHASE_ORDERS, CREATE_PO_LINES, ALTER_PO_LINES, ALTER_PO_RECEIVE_STATUS, CREATE_PRODUCT_COSTS, CREATE_VENDOR_CREDITS, CREATE_VENDOR_RETURNS, INDEXES, ALTER_PO_XLSX_FIELDS, ALTER_SUPPLIERS_VENDOR_FIELDS, ALTER_SUPPLIERS_VENDOR_360, ALTER_PO_LANDED_COSTS, CREATE_SUPPLIER_ADDRESSES, ADD_PO_LINE_FK, ADD_PURCHASING_UPDATED_AT_TRIGGERS, CREATE_PO_DOCUMENTS, CREATE_PO_APPROVALS, SEED_PO_COUNTER, CREATE_REQUISITIONS, CREATE_EDI_IMPORTS, CREATE_PO_BILLS, CREATE_RECEIVING_SESSIONS, ALTER_PO_BILLS_OVERRIDE, BACKFILL_PRODUCT_COSTS_FROM_CATALOG],
   async register({ db, events, router }) {
     const service = new PurchasingService(db, events);
+    // Catalog cost price → product_costs (the cost COGS/margin/retail-proof read).
+    events.on("product.cost_set", async (event) => {
+      const p = event.payload as { tenantId?: string; productId?: string; costCents?: number };
+      if (p.tenantId && p.productId && Number.isInteger(p.costCents) && (p.costCents ?? 0) > 0) {
+        await service.setCatalogCost(p.tenantId, p.productId, p.costCents as number);
+      }
+    });
     const ediService = new EdiImportsService(db);
     const sessions = new ReceivingSessionService(db, service);
     const dashboard = new ReceivingDashboardService(db);
