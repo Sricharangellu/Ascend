@@ -34,10 +34,43 @@ This document's baseline is current as of that merge, not before it.
 > unchanged: `scripts/deploy.sh`'s `deploy_backend` targets **Vercel**, not Render, so this repo
 > still has no automation that deploys the backend to where the backend actually runs.
 
+> **Update 2026-12-25 — item 1 is answered, and the answer is worse than "down": production
+> has never once booted.** The manual browser check item 1 waited on was finally run from a
+> normal residential network (Claude in Chrome, not a sandbox or Actions runner, so the
+> `*.onrender.com` `CONNECT` 403 does not apply). Over ~3 minutes and one uninterrupted ~50s
+> wait — longer than a Free cold start — `https://ascend-prod.onrender.com/healthz` never
+> returned a response: only Render's "Application loading" interstitial, restarting its wake
+> sequence on each request. So the months of zero-byte timeouts were never a sandbox artifact.
+>
+> **Root cause, read directly from the Render dashboard (service `srv-d9lo8jm7bikc739dnsn0`,
+> "Ascend Prod", Docker, Free, deploys from `master`):**
+> - **Every deploy has failed — all three, including the First Deploy.** `e55e743` (First
+>   Deploy, PR #116), `1bac752` (PR #200 `staging → master`), and `ee786c8` (latest, #249) each
+>   ended `Failed` with the notice **"Exited with status 1 while running your code"** — the image
+>   *builds*, then the process crashes immediately on start. The service has therefore never
+>   served a single request since it was created, which is why it is not "an outage."
+> - **The Environment tab has no required configuration.** The only variable set is a stray
+>   `Ascend_Prod` key (the service name typed into the KEY field; the app reads nothing by that
+>   name). There is no `DATABASE_URL`, no `JWT_SECRET`, no `NODE_ENV`, no `ALLOWED_ORIGINS`; no
+>   Secret Files; no linked Environment Groups. `src/app.ts:137` throws
+>   `FATAL: Missing required environment variables` and exits 1 without `JWT_SECRET` **and**
+>   `DATABASE_URL`, which is exactly the observed status-1 boot crash.
+>
+> **Consequence:** this is not code-addressable and never was — the backend code is fine, the
+> Render service was simply never configured. The fix is operator-only, in order: set the Render
+> env vars (confirm `NODE_ENV=production` first, then `JWT_SECRET`, `DATABASE_URL`,
+> `ALLOWED_ORIGINS` incl. `https://ascendhqweb.vercel.app`), resolve which Supabase project is
+> production and point `DATABASE_URL` at it (item 4, still open) with Render's outbound ranges
+> allowlisted, then redeploy. Because Render builds from `master` and `master` is far behind
+> `staging`, a `staging → master` release is still required for current code to reach prod.
+
 ## Executive summary
 
-1. **Is production currently down?** UNKNOWN — pending Sri's manual browser check of
-   `https://ascend-prod.onrender.com/healthz`. This is the single fact everything else forks on.
+1. **Is production currently down?** **ANSWERED 2026-12-25 — it has never been up.** All three
+   Render deploys failed on a status-1 boot crash, and the service's Environment has none of the
+   required variables (`DATABASE_URL`/`JWT_SECRET`/`NODE_ENV`). It was never configured, not
+   knocked offline. See the 2026-12-25 update box above. (Original state: UNKNOWN — pending a
+   manual browser check of `https://ascend-prod.onrender.com/healthz`.)
 2. **Where does production actually run?** ~~UNCONFIRMED~~ → **Render, `https://ascend-prod.onrender.com`,
    reconfirmed by Sri 2026-08-08** and now wired as the in-repo default (see the update box above).
    Still true, and still the open half: zero deploy automation in this repo targets Render, and the
