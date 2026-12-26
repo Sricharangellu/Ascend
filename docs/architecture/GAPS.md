@@ -50,6 +50,9 @@ Every row below was produced by measurement against a production-shaped dataset
 | No alert definitions | Medium | The metrics exist (`db_pool_connections`, job-queue depth, outbox age, request latency); nothing declares thresholds or routes them anywhere. |
 | No partitioning / retention on append-only tables | Medium (year 2+) | `inventory_movements`, `audit_log` and `event_outbox` are append-only and time-ordered. Modelled growth reaches ~765M rows in 3 years. Not urgent at 20k users in year one; cheaper to design now than retrofit. |
 | 17 unindexed foreign keys; 10 tables with `tenant_id` but no index leading with it | Low | Mostly covered for tenant-scoped reads by `(tenant_id, fk)` composites; they still matter for `ON DELETE CASCADE`, which matches the FK column alone. Deliberately **not** fixed — no measurement showed it mattering, and adding 17 indexes on suspicion is the speculative indexing this audit avoided. `event_outbox` and `workflow_steps` are the two worth looking at first. |
+| Live verification: QuickBooks / Xero / Klaviyo | Open — `built_unverified` | Built 2026-12-08 against documented APIs and tested against fakes; needs OAuth apps (`QBO_*`, `XERO_*`) + sandbox company and a Klaviyo test account to prove live. See `AUDIT_2026-12-08T234500Z-lightspeed-parity-wave1.md`. |
+| Job queue on serverless | Open | `/jobs/tick` drains ≤100 jobs per tick in `run_at` order with no per-type budget — a checkout `workflow_run` backlog can delay daily jobs where no in-process worker runs (Render persistent prod is unaffected). Also: jobs stuck `running` after a crash are never reclaimed (pre-existing). |
+| Tips on refunded orders | Needs Sri decision | A full refund reverses the order total only; the tip stays in 2300 Tips Payable and in the tips report. |
 
 ## Verified existing capability (do not rebuild)
 

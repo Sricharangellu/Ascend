@@ -235,6 +235,9 @@ export function ReceiptView({ order, payment, onNewSale, role }: ReceiptViewProp
                 value={formatMoney(payment.cardCents)}
               />
             )}
+            {(payment.tipCents ?? 0) > 0 && (
+              <ReceiptRow label="Tip" value={formatMoney(payment.tipCents ?? 0)} />
+            )}
             {payment.changeCents > 0 && (
               <ReceiptRow
                 label="Change"

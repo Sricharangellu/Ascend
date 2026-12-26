@@ -121,6 +121,9 @@ import { registerPurchasingSaga } from "./sagas/purchasing.saga.js";
 import { registerRefundSaga } from "./sagas/refund.saga.js";
 import { registerEcommerceSyncSaga } from "./sagas/ecommerce-sync.saga.js";
 import { QueueConsumer } from "./queues/queue-consumer.js";
+import { moduleLogger } from "../shared/logger.js";
+
+const log = moduleLogger("orchestration");
 import { QueueProducer } from "./queues/queue-producer.js";
 import { QueueNames } from "./queues/queue-names.js";
 import { expireReservationsJob } from "./jobs/expire-reservations.job.js";
@@ -134,6 +137,8 @@ import { trialExpiryJob, TRIAL_EXPIRY_INTERVAL_MS } from "./jobs/trial-expiry.jo
 import { inventoryReconciliationJob, INVENTORY_RECONCILIATION_INTERVAL_MS } from "./jobs/inventory-reconciliation.job.js";
 import { aiAssistantAnswerJob } from "./jobs/ai-assistant-answer.job.js";
 import { demandSnapshotJob, DEMAND_SNAPSHOT_INTERVAL_MS } from "./jobs/demand-snapshot.job.js";
+import { AccountingSyncService } from "../modules/accounting_sync/service.js";
+import { MarketingService, MARKETING_PUSH } from "../modules/marketing/service.js";
 
 export interface OrchestrationBootstrap {
   runner: WorkflowRunner;
@@ -141,6 +146,38 @@ export interface OrchestrationBootstrap {
   eventRegistry: EventRegistry;
   commandRegistry: CommandRegistry;
   jobConsumer: QueueConsumer;
+}
+
+/**
+ * Coalescing drain trigger: many kicks during a burst start at most
+ * `WORKERS` concurrent drain loops (FOR UPDATE SKIP LOCKED keeps them from
+ * claiming the same job); each loop polls until the queue is empty. Off the
+ * request path — errors are logged, never surfaced to the caller.
+ */
+export function createKick(consumer: { poll: (batchSize?: number) => Promise<number> }, workers = 4): () => void {
+  let active = 0;
+  let pending = false;
+  // `active` is counted when a loop is SCHEDULED, not when it starts —
+  // otherwise a synchronous burst of kicks schedules one loop per kick.
+  const loop = async (): Promise<void> => {
+    try {
+      do {
+        pending = false;
+        while ((await consumer.poll(10)) > 0) { /* keep draining */ }
+      } while (pending);
+    } catch (err) {
+      log.error({ err }, "queued workflow drain failed");
+    } finally {
+      active--;
+    }
+  };
+  return () => {
+    pending = true;
+    if (active < workers) {
+      active++;
+      setImmediate(() => void loop());
+    }
+  };
 }
 
 /**
@@ -159,7 +196,11 @@ export function bootstrapOrchestration(db: DB, events: EventBus): OrchestrationB
   // it wrote a journal_entries(reference_id)/journal_entry_lines schema no
   // migration ever created, so every posting threw and was swallowed. See
   // WORK/audits/AUDIT_2026-07-18T024400Z-accounting-posting-drift.md.
-  runner.register(CheckoutWorkflow);
+  // Off the checkout request (SCALABILITY.md §5): order.created only enqueues a
+  // durable workflow_run job; loyalty earn, the accounting request and
+  // checkout.completed run on the job consumer. The stock decrement that
+  // guards against oversell stays synchronous in the inventory module.
+  runner.register(CheckoutWorkflow, { dispatch: "queued" });
   runner.register(OrderFulfillmentWorkflow);
   runner.register(PurchaseReceivingWorkflow);
   runner.register(PaymentReconciliationWorkflow);
@@ -203,6 +244,15 @@ export function bootstrapOrchestration(db: DB, events: EventBus): OrchestrationB
   const backgroundJobsEnabled =
     process.env["NODE_ENV"] !== "test" &&
     process.env["FINDER_BACKGROUND_JOBS"] !== "false";
+
+  jobConsumer.register(QueueNames.WORKFLOW_RUN, async (job) => {
+    await runner.runQueued(job.payload);
+  });
+  // In a long-running process, drain queued workflow runs right after they are
+  // enqueued (not on the 10 s poll tick) so loyalty points etc. land within
+  // milliseconds of the sale. Where no in-process worker runs (tests,
+  // serverless), the /api/v1/jobs/tick scheduler drains them instead.
+  runner.attachQueue(jobProducer, backgroundJobsEnabled ? createKick(jobConsumer) : null);
 
   jobConsumer.register(QueueNames.EXPIRE_RESERVATIONS, async (job) => {
     await expireReservationsJob(job, db, events);
@@ -345,6 +395,28 @@ export function bootstrapOrchestration(db: DB, events: EventBus): OrchestrationB
       payload: {},
       runAt: Date.now(),
       maxAttempts: 3,
+    }).catch(() => {});
+  }
+
+  // Klaviyo pushes (consent changes, placed orders) — enqueued by the marketing
+  // module's event handlers so no checkout ever waits on Klaviyo.
+  jobConsumer.register(MARKETING_PUSH, async (job) => {
+    await new MarketingService(db).run(job.tenant_id, job.payload);
+  });
+
+  // Nightly QuickBooks / Xero sync: yesterday (store-local) for every
+  // connection. Each day posts at most once (unique run + provider idempotency key).
+  jobConsumer.register(QueueNames.ACCOUNTING_SYNC, async () => {
+    const result = await new AccountingSyncService(db).syncYesterdayForAll();
+    log.info(result, "accounting sync sweep complete");
+    await jobProducer.enqueueOnce({
+      type: QueueNames.ACCOUNTING_SYNC, tenantId: "system", payload: {},
+      runAt: Date.now() + DAY_MS, maxAttempts: 3,
+    });
+  });
+  if (backgroundJobsEnabled) {
+    void jobProducer.enqueueOnce({
+      type: QueueNames.ACCOUNTING_SYNC, tenantId: "system", payload: {}, runAt: Date.now() + 60_000, maxAttempts: 3,
     }).catch(() => {});
   }
 

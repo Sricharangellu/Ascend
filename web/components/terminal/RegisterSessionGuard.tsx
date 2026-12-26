@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, ApiResponseError } from "@/api-client/client";
 import { formatMoney } from "@/lib/money";
 import { useFinderContext } from "@/lib/useFinderContext";
+import { DenominationCounter, type DenominationLine } from "./DenominationCounter";
 
 interface Session {
   id: string;
@@ -109,27 +110,32 @@ function CloseRegisterModal({
 }: {
   session: Session;
   expectedData: ExpectedData | null;
-  onClose: (countedCents: number, closingCents: number) => Promise<void>;
+  onClose: (countedCents: number, closingCents: number, denominations: DenominationLine[] | null) => Promise<void>;
   onCancel: () => void;
 }) {
   const [counted, setCounted]   = useState("");
   const [closing, setClosing]   = useState("");
   const [working, setWorking]   = useState(false);
   const [error, setError]       = useState<string | null>(null);
+  // Count note-by-note (default) or type a single total.
+  const [byDenomination, setByDenomination] = useState(true);
+  const [tally, setTally] = useState<{ total: number; lines: DenominationLine[] }>({ total: 0, lines: [] });
+  const onTally = useCallback((total: number, lines: DenominationLine[]) => setTally({ total, lines }), []);
 
-  const countedCents  = Math.round(parseFloat(counted || "0") * 100);
+  const hasCount      = byDenomination ? tally.lines.some((l) => l.count > 0) : counted !== "";
+  const countedCents  = byDenomination ? tally.total : Math.round(parseFloat(counted || "0") * 100);
   const closingCents  = Math.round(parseFloat(closing || "0") * 100);
   const openingCents  = expectedData?.openingFloatCents ?? session.opening_float_cents;
   const cashSales     = expectedData?.cashSalesCents ?? 0;
   const cardSales     = expectedData?.cardSalesCents ?? 0;
   const expectedCash  = expectedData?.expectedCashCents ?? (openingCents + cashSales);
   const cashToBank    = Math.max(0, countedCents - closingCents);
-  const diffCents     = counted ? countedCents - expectedCash : 0;
+  const diffCents     = hasCount ? countedCents - expectedCash : 0;
 
   const handleConfirm = async () => {
     setWorking(true); setError(null);
     try {
-      await onClose(countedCents, closingCents);
+      await onClose(countedCents, closingCents, byDenomination ? tally.lines : null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to close register");
       setWorking(false);
@@ -168,12 +174,16 @@ function CloseRegisterModal({
                   <td className="py-2.5 font-medium text-[#111]">Cash</td>
                   <td className="py-2.5 text-right tabular-nums text-[#555]">{formatMoney(expectedCash)}</td>
                   <td className="py-2.5 text-right">
-                    <input type="number" min="0" step="0.01" value={counted} onChange={e => setCounted(e.target.value)}
-                      placeholder="0.00"
-                      className="w-24 rounded border border-[#D9D9D9] px-2 py-1 text-sm text-right focus:border-brand-600 focus:outline-none" />
+                    {byDenomination ? (
+                      <span className="tabular-nums text-[#111]">{hasCount ? formatMoney(countedCents) : "—"}</span>
+                    ) : (
+                      <input type="number" min="0" step="0.01" value={counted} onChange={e => setCounted(e.target.value)}
+                        placeholder="0.00" aria-label="Counted cash total"
+                        className="w-24 rounded border border-[#D9D9D9] px-2 py-1 text-sm text-right focus:border-brand-600 focus:outline-none" />
+                    )}
                   </td>
                   <td className={`py-2.5 text-right font-semibold tabular-nums ${diffCents < 0 ? "text-red-600" : diffCents > 0 ? "text-emerald-600" : "text-[#888]"}`}>
-                    {counted ? (diffCents >= 0 ? "+" : "") + formatMoney(diffCents) : "—"}
+                    {hasCount ? (diffCents >= 0 ? "+" : "") + formatMoney(diffCents) : "—"}
                   </td>
                 </tr>
                 {cardSales > 0 && (
@@ -186,6 +196,14 @@ function CloseRegisterModal({
                 )}
               </tbody>
             </table>
+          </div>
+
+          <div>
+            <label className="flex items-center gap-2 text-sm text-[#555]">
+              <input type="checkbox" checked={byDenomination} onChange={(e) => setByDenomination(e.target.checked)} />
+              Count cash by denomination
+            </label>
+            {byDenomination && <div className="mt-3"><DenominationCounter onChange={onTally} /></div>}
           </div>
 
           {/* Spec: Cash rows (Opening float, Cash received, Closing float, Cash to bank bold, Totals) */}
@@ -224,7 +242,7 @@ function CloseRegisterModal({
         <div className="flex justify-end gap-2 border-t border-[#F0F0F0] px-6 py-4">
           <button type="button" onClick={onCancel}
             className="rounded border border-[#D9D9D9] px-4 py-2 text-sm text-[#555] hover:bg-[#F5F5F5]">Cancel</button>
-          <button type="button" disabled={!counted || working} onClick={() => void handleConfirm()}
+          <button type="button" disabled={!hasCount || working} onClick={() => void handleConfirm()}
             className="rounded bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-[#4849d0] disabled:opacity-50">
             {working ? "Closing…" : "Confirm close"}
           </button>
@@ -290,10 +308,13 @@ export function RegisterSessionGuard({ registerId, children }: RegisterSessionGu
     }
   };
 
-  const handleClose = async (countedCents: number, closingCents: number) => {
+  const handleClose = async (countedCents: number, closingCents: number, denominations: DenominationLine[] | null) => {
+    // With a breakdown the server tallies the total itself; sending both makes
+    // it reject a client/server mismatch instead of storing one silently.
     await apiPost(`/api/v1/outlets/registers/${registerId}/close`, {
       countedCashCents: countedCents,
       closingFloatCents: closingCents,
+      ...(denominations ? { denominations } : {}),
     });
     setSession(null);
     setShowClose(false);

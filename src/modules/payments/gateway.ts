@@ -39,6 +39,8 @@ export interface PaymentGatewayAdapter {
   createTerminalIntent(
     amountCents: number,
     readerId: string,
+    /** Bound into the intent so capture can prove it belongs to this tenant + order. */
+    metadata: { tenantId: string; orderId: string },
   ): Promise<{ intentId: string; status: string; readerId: string }>;
 
   /**
@@ -49,6 +51,9 @@ export interface PaymentGatewayAdapter {
     status: string;
     last4: string | null;
     authCode: string | null;
+    /** What the gateway actually collected, in cents (null until it succeeded). */
+    amountReceivedCents: number | null;
+    metadata: Record<string, string>;
   }>;
 
   /** Best-effort cancel of an intent that was presented but not completed. Never throws. */

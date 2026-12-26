@@ -21,6 +21,7 @@ import type {
 import { INPUT_CLASS, tierLabel, statusColor } from "./_components/shared";
 import { GeneralTab } from "./_components/GeneralTab";
 import { LoyaltyCard } from "./_components/LoyaltyCard";
+import { MarketingConsentCard } from "./_components/MarketingConsentCard";
 import { TransactionsTab } from "./_components/TransactionsTab";
 import { FinancialsTab } from "./_components/FinancialsTab";
 import { StoreCreditTab } from "./_components/StoreCreditTab";
@@ -414,6 +415,13 @@ export default function CustomerDetailPage() {
         {activeTab !== "contacts" && activeTab !== "addresses" && (
           <>
             <LoyaltyCard loyalty={loyalty} loading={loyaltyLoading} />
+            {customer && (
+              <MarketingConsentCard
+                customer={customer}
+                onChange={(next) => setCustomer((c) => (c ? { ...c, ...next } : c))}
+                addToast={addToast}
+              />
+            )}
             <NotesPanel customerId={customerId} canEdit={canEdit} addToast={addToast} />
           </>
         )}

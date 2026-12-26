@@ -1,3 +1,4 @@
+import { tallyDenominations, type DenominationCount } from "./denominations.js";
 import { v7 as uuidv7 } from "uuid";
 import type { DB } from "../../shared/db.js";
 import { HttpError } from "../../shared/http.js";
@@ -38,6 +39,8 @@ export interface RegisterSession {
   closing_float_cents: number | null;
   counted_cash_cents: number | null;
   variance_cents: number | null;
+  /** Cash counted by denomination at close, largest first; null when only a total was entered. */
+  counted_denominations: DenominationCount[] | null;
   status: "open" | "closed";
   opened_at: number;
   closed_at: number | null;
@@ -136,6 +139,7 @@ export class OutletsService {
       closing_float_cents: null,
       counted_cash_cents: null,
       variance_cents: null,
+      counted_denominations: null,
       status: "open",
       opened_at: now,
       closed_at: null,
@@ -186,7 +190,36 @@ export class OutletsService {
     };
   }
 
-  async closeSession(registerId: string, countedCashCents: number, closingFloatCents: number, tenantId: string, actorId = "system"): Promise<RegisterSession> {
+  /**
+   * Close the open session. `count` is either a counted total or a
+   * denomination breakdown (the server tallies it; when both are sent they
+   * must agree). Variance = expected − counted, so positive means the drawer
+   * is short.
+   */
+  async closeSession(
+    registerId: string,
+    count: number | { countedCashCents?: number; denominations?: DenominationCount[] },
+    closingFloatCents: number,
+    tenantId: string,
+    actorId = "system",
+  ): Promise<RegisterSession> {
+    const c = typeof count === "number" ? { countedCashCents: count } : count;
+    let denominations: DenominationCount[] | null = null;
+    let countedCashCents: number;
+    if (c.denominations) {
+      const tally = tallyDenominations(c.denominations);
+      if (c.countedCashCents !== undefined && c.countedCashCents !== tally.totalCents) {
+        throw new HttpError(400, "count_mismatch",
+          `counted total ${c.countedCashCents} does not match the denomination breakdown (${tally.totalCents})`);
+      }
+      countedCashCents = tally.totalCents;
+      denominations = tally.lines;
+    } else if (c.countedCashCents !== undefined) {
+      countedCashCents = c.countedCashCents;
+    } else {
+      throw new HttpError(400, "validation_error", "send countedCashCents or a denominations breakdown");
+    }
+
     const session = await this.db.one<RegisterSession>(
       "SELECT * FROM register_sessions WHERE register_id = @registerId AND tenant_id = @tenantId AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
       { registerId, tenantId },
@@ -199,9 +232,10 @@ export class OutletsService {
     await this.db.query(
       `UPDATE register_sessions
          SET status = 'closed', counted_cash_cents = @counted, closing_float_cents = @closing,
-             variance_cents = @variance, closed_at = @now
+             variance_cents = @variance, counted_denominations = @denoms, closed_at = @now
        WHERE id = @id AND tenant_id = @tenantId`,
-      { counted: countedCashCents, closing: closingFloatCents, variance: varianceCents, now, id: session.id, tenantId },
+      { counted: countedCashCents, closing: closingFloatCents, variance: varianceCents,
+        denoms: denominations ? JSON.stringify(denominations) : null, now, id: session.id, tenantId },
     );
     await this.setRegisterStatus(registerId, "closed", tenantId);
 
@@ -212,12 +246,26 @@ export class OutletsService {
       entityType: "register_session",
       entityId: session.id,
       before: { status: "open" },
-      after: { registerId, countedCashCents, varianceCents },
+      after: { registerId, countedCashCents, varianceCents, denominations },
     });
 
-    return { ...session, status: "closed", counted_cash_cents: countedCashCents, closing_float_cents: closingFloatCents, variance_cents: varianceCents, closed_at: now };
+    return {
+      ...session, status: "closed", counted_cash_cents: countedCashCents, closing_float_cents: closingFloatCents,
+      variance_cents: varianceCents, counted_denominations: denominations, closed_at: now,
+    };
   }
 
+
+  /** The tenant's base currency (settings module column; cross-domain read, ADR-002). */
+  async baseCurrency(tenantId: string): Promise<string> {
+    try {
+      const row = await this.db.one<{ base_currency: string | null }>(
+        "SELECT base_currency FROM tenants WHERE id = @tenantId", { tenantId });
+      return row?.base_currency ?? "USD";
+    } catch {
+      return "USD"; // column absent before the settings migration ran
+    }
+  }
 
   async listSessions(registerId: string, tenantId: string, limit = 20): Promise<RegisterSession[]> {
     return this.db.query<RegisterSession>(
